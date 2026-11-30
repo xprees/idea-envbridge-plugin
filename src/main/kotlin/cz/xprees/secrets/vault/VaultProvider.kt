@@ -383,8 +383,12 @@ class VaultClient(private val connection: SecretConnection) : SecretsClient {
     override fun listSecrets(scope: SecretScope): List<SecretEntry> {
         val paths = if (scope.recursive) secretPaths(scope) else listOf(scope.path)
         return paths.flatMap { path ->
-            withKv(scope, path) { token, kv, at -> api.read(token, at.namespace, at.mount, at.path(path), kv) }.orEmpty().map { (field, value) ->
-                SecretEntry(key = field, value = SecretValue(value), path = path, environment = scope.environment)
+            val fields = withKv(scope, path) { token, kv, at -> api.readFields(token, at.namespace, at.mount, at.path(path), kv) }
+            fields?.entrySet().orEmpty().map { (field, value) ->
+                SecretEntry(
+                    key = field, value = SecretValue(VaultApi.textOf(value)), path = path, environment = scope.environment,
+                    jsonValue = VaultApi.isJson(value),
+                )
             }
         }
     }

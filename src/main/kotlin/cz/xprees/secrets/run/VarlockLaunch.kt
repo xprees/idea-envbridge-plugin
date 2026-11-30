@@ -3,6 +3,7 @@ package cz.xprees.secrets.run
 import com.intellij.openapi.project.Project
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.model.SecretConnection
+import cz.xprees.secrets.core.model.SecretEntry
 import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.reference.SecretReference
@@ -141,13 +142,13 @@ object VarlockLaunch {
                 if (entries.isEmpty()) return missing(call, mapped.allowMissing, fetcher.scope(reference))
                 val scope = fetcher.scope(reference)
                 val single = entries.singleOrNull()
-                val value = if (single != null && (mapped.singleField || single.key == mapped.plainKey)) single.value.reveal() else json(entries.associate { it.key to it.value.reveal() })
+                val value = if (single != null && (mapped.singleField || single.key == mapped.plainKey)) single.value.reveal() else json(entries)
                 val uses = entries.map { SecretUse(reference.copy(key = it.key), scope, it.value.reveal()) }
                 uses.forEach { functions[it.reference] = call.function }
                 return VarlockValue(value, uses.toSet())
             }
             val value = fetcher.secret(reference)?.value?.reveal()
-                ?: mapped.jsonPath?.let { path -> fetcher.secret(reference.copy(key = path.first()))?.let { jsonPath(it.value.reveal(), path.drop(1)) } }
+                ?: mapped.jsonPath?.let { path -> fetcher.secret(reference.copy(key = path.first()))?.takeIf { it.jsonValue }?.let { jsonPath(it.value.reveal(), path.drop(1)) } }
                 ?: return missing(call, mapped.allowMissing, fetcher.scope(reference))
             functions[reference] = call.function
             return VarlockValue(value, setOf(SecretUse(reference, fetcher.scope(reference), value)))
@@ -186,13 +187,22 @@ object VarlockLaunch {
         throw VarlockException(VarlockProblem(Code.MISSING_SECRET, call.itemKey, listOf("${call.function}()", EnvResolution.describe(scope))))
     }
 
-    /** A JSON object of string values (Vault `raw=true`, an AWS secret read whole). */
-    private fun json(values: Map<String, String>): String =
-        com.google.gson.JsonObject().apply { values.forEach { (k, v) -> addProperty(k, v) } }.toString()
+    /**
+     * The secret's JSON as stored (Vault `raw=true`, an AWS secret read whole), as varlock passes it through: fields the provider
+     * marks as JSON ([SecretEntry.jsonValue]: numbers, booleans, objects, arrays) keep their type, the others are strings.
+     */
+    internal fun json(entries: List<SecretEntry>): String =
+        com.google.gson.JsonObject().apply {
+            for (entry in entries) {
+                val text = entry.value.reveal()
+                val element = if (entry.jsonValue) runCatching { com.google.gson.JsonParser.parseString(text) }.getOrNull() else null
+                if (element != null) add(entry.key, element) else addProperty(entry.key, text)
+            }
+        }.toString()
 
     /**
      * The rest of an AWS dotted key ([path]) inside [text], the value of its first segment (a nested object or array, which the
-     * AWS client gives as JSON text), as the plugin's `lookupJsonKey` reads it: strings as they are, other scalars as their text,
+     * AWS client gives as JSON text and marks as [SecretEntry.jsonValue]; a string holding JSON text isn't walked into), as the plugin's `lookupJsonKey` reads it: strings as they are, other scalars as their text,
      * objects and arrays as JSON. Null when [text] isn't a JSON object or array, or the path doesn't lead anywhere.
      */
     internal fun jsonPath(text: String, path: List<String>): String? {

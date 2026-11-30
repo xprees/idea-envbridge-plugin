@@ -168,8 +168,16 @@ class VarlockProvidersPlatformTest : BasePlatformTestCase() {
             .containsEntry("TOKEN", "tok-123")
             .containsEntry("ONLY_NAME", "named-like-the-item")
             .containsEntry("PREFIXED", "pw")
-        assertThat(com.google.gson.JsonParser.parseString(environment["WHOLE"]).asJsonObject.keySet()).containsExactlyInAnyOrder("DB_PASSWORD", "port", "db", "a.b")
+        // The whole secret is its stored JSON, types kept, as varlock passes SecretString through
+        val whole = com.google.gson.JsonParser.parseString(environment["WHOLE"]).asJsonObject
+        assertThat(whole.keySet()).containsExactlyInAnyOrder("DB_PASSWORD", "port", "db", "a.b")
+        assertThat(whole.get("port").asJsonPrimitive.isNumber).isTrue()
+        assertThat(whole.get("db").isJsonObject).isTrue()
+        assertThat(whole.get("db").asJsonObject.get("host").asString).isEqualTo("db.internal")
 
+        // A string holding JSON text isn't walked into, as in varlock (only nested objects are)
+        aws.put("stringly", """{"db":"{\"host\":\"x\"}"}""")
+        assertThat(failure("# @initAws(region=eu-west-1)\n# ---\nX=awsSecret(\"stringly#db.host\")")).contains("X: awsSecret() reads a secret that doesn't exist")
         assertThat(failure("# @initAws(region=eu-west-1)\n# ---\nX=awsSecret(\"myapp/dev#db.nope\")")).contains("X: awsSecret() reads a secret that doesn't exist").doesNotContain("allowMissing")
         // A region no connection has
         assertThat(failure("# @initAws(region=us-east-1)\n# ---\nX=awsSecret(\"myapp/dev#DB_PASSWORD\")")).contains("us-east-1")

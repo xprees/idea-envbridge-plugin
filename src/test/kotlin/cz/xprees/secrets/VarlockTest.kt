@@ -211,6 +211,18 @@ class VarlockTest {
     }
 
     @Test
+    fun `a whole secret is rebuilt with the types its provider marks`() {
+        fun entry(key: String, value: String, json: Boolean = false) =
+            cz.xprees.secrets.core.model.SecretEntry(key, cz.xprees.secrets.core.model.SecretValue(value), jsonValue = json)
+        val text = cz.xprees.secrets.run.VarlockLaunch.json(
+            listOf(entry("port", "5432", json = true), entry("quoted", "5432"), entry("tls", "true", json = true), entry("nested", """{"a":[1,null]}""", json = true), entry("s", "x")),
+        )
+        assertThat(text).isEqualTo("""{"port":5432,"quoted":"5432","tls":true,"nested":{"a":[1,null]},"s":"x"}""")
+        // A value marked as JSON that doesn't parse stays a string
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.json(listOf(entry("bad", "{", json = true)))).isEqualTo("""{"bad":"{"}""")
+    }
+
+    @Test
     fun `nested JSON keys are read as the AWS plugin reads them`() {
         val json = """{"host":"db","port":5432,"tls":true,"none":null,"replicas":[{"host":"r1"}],"opts":{"a":{"b":"c"}}}"""
         assertThat(cz.xprees.secrets.run.VarlockLaunch.jsonPath("""{"host":"db"}""", listOf("host"))).isEqualTo("db")

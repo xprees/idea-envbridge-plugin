@@ -37,7 +37,8 @@
 - **varlock plugins checked against their published packages** (`@varlock/1password-plugin` 2.0.7, `infisical-plugin` 2.1.3,
   `hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2, `aws-secrets-plugin` 1.3.0): `awsSecret("name#db.host")` reads nested
   JSON and names secrets exactly also under a connection's *Name layout*; `vaultSecret(…, raw=true)` of a one-field secret gives
-  that field's value; `allowMissing` only where the plugin has it (`infisical()`, `op()`), with the function's value winning over
+  that field's value, and of several fields (like a whole `awsSecret("name")`) the stored JSON with its types (`5432` stays a
+  number); `allowMissing` only where the plugin has it (`infisical()`, `op()`), with the function's value winning over
   the instance's; `@initOp(connectHost=…)` picks your 1Password Connect connection, `account=` / `@initAws(profile=…)` prefer a
   matching connection. `awsParam()` (Parameter Store), `vaultToken()` and the bulk loaders (`infisicalBulk()`, `dopplerBulk()`,
   `opLoadEnvironment()` in `@setValuesBulk`) now stop a launch with a message saying why and what to use instead. The plugins'

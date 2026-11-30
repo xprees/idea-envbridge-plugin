@@ -106,6 +106,12 @@ data class SecretEntry(
     val id: String = "",
     /** What the listing says about the secret besides its value (tags, rotation, reminder), or null. */
     val metadata: SecretMetadata? = null,
+    /**
+     * [value] is the JSON text of a field that isn't a string (a number, boolean, object or array) in a secret stored as JSON
+     * (Vault KV fields, keys of an AWS JSON secret), so a reader can put it back with its type. False for strings and for
+     * providers whose values are always text.
+     */
+    val jsonValue: Boolean = false,
 )
 
 /**

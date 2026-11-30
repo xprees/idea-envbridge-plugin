@@ -506,12 +506,12 @@ Verified semantics, and what EnvBridge does with them:
 | `@initOp(...)` | `account`, `connectHost` (static), `allowMissing`, `cacheTtl`; credentials `token`, `connectToken`, `allowAppAuth`, `useCliWithServiceAccount` | `connectHost` selects the 1Password **Connect** connection with that URL (fails without one); `account` prefers a connection with that account option; credentials never read |
 | `infisical()`, `(name)`, `(name, path)`, `(id, name)`, `(id, name, path)`, `allowMissing=` | 0–3 args; with 2, any **static** first argument is the instance (so the README's `infisical("KEY", "/path")` fails in 2.1.3); call `allowMissing` wins over init's | 2 args: instance only when declared (deliberate, see below); call `allowMissing` wins over init's |
 | `@initInfisical(...)` | `projectId`, `environment`, `secretPath` (static), `siteUrl`, `allowMissing`, `cacheTtl`; credentials `clientId`, `clientSecret`, `identityId`, `oidcToken` | `siteUrl` selects the connection; the rest map to the reference |
-| `vaultSecret([id,] "path#key", key=, raw=true)` | 0–2 args; field = `key=` > `#key` > item key; `raw` must be static `true`; without a field: one field → its value, else `JSON.stringify` of all; first segment = mount; `pathPrefix`, `defaultPath`; no `allowMissing` | Same, `raw=false` is `INVALID_CALL`; `raw=true` of a one-field secret gives that value (was always JSON); JSON values are strings |
+| `vaultSecret([id,] "path#key", key=, raw=true)` | 0–2 args; field = `key=` > `#key` > item key; `raw` must be static `true`; without a field: one field → its value, else `JSON.stringify` of all; first segment = mount; `pathPrefix`, `defaultPath`; no `allowMissing` | Same, `raw=false` is `INVALID_CALL`; `raw=true` of a one-field secret gives that value (was always JSON); several fields: the stored JSON, types kept (`SecretEntry.jsonValue`) |
 | `vaultToken([id])` | The instance's client token | **Refused** (`CREDENTIAL`): EnvBridge never hands a sign-in token to a process (was a generic "unsupported") |
 | `@initHcpVault(...)` | `url` (required), `namespace`, `defaultPath`, `pathPrefix`, `cacheTtl`; credentials `token`, `roleId`, `secretId`, `jwtRole`, `jwtAuthPath`, `oidcToken` | `url` selects the connection |
 | `doppler()`, `doppler(name)`, `doppler(id, name)` | 0–2 args, 2 = static instance first; reads the config's `computed ?? raw` values; no `allowMissing`, no named args | Same shape as guessed before; a stray `allowMissing=` is now ignored (it used to make a missing secret undefined) |
 | `@initDoppler(...)` | `project`, `config` (both required), `cacheTtl`; credential `serviceToken` | `project`, `config` → `doppler://config:KEY?project=` |
-| `awsSecret()`, `("name")`, `("name#key")`, `("name", key="k")`, `(id, "name")` | 0–2 args, 2 = static instance first; first `#` splits; `key=` wins over `#key`; `namePrefix` prepended to the name; key lookup: an exact top-level key, else a **dot-separated path into nested JSON** (`#db.host`); no key: the raw `SecretString`; ARNs accepted; no `allowMissing` | Same, now with dotted paths (`VarlockLaunch.jsonPath`) and the name read **literally under any name layout** (`SecretProvider.referenceForLiteralName`: under `{env}/{project}` the name is split by the layout, a name it can't split is refused). Without a key: a plain string as is, a JSON object rebuilt with string values |
+| `awsSecret()`, `("name")`, `("name#key")`, `("name", key="k")`, `(id, "name")` | 0–2 args, 2 = static instance first; first `#` splits; `key=` wins over `#key`; `namePrefix` prepended to the name; key lookup: an exact top-level key, else a **dot-separated path into nested JSON** (`#db.host`); no key: the raw `SecretString`; ARNs accepted; no `allowMissing` | Same, now with dotted paths (`VarlockLaunch.jsonPath`) and the name read **literally under any name layout** (`SecretProvider.referenceForLiteralName`: under `{env}/{project}` the name is split by the layout, a name it can't split is refused). Without a key: a plain string as is, a JSON secret as stored (types kept) |
 | `@initAws(...)` | `region` (required), `namePrefix`, `profile`, `cacheTtl`; credentials `accessKeyId`, `secretAccessKey`, `sessionToken`, `oidcRoleArn`, `oidcSessionName`, `oidcToken` | `region` narrows to that region's connections (fails without one); `profile` prefers a connection with that profile option |
 | `awsParam(...)` | SSM `GetParameter` (with decryption), names must start with `/`, `#key` / `key=` as `awsSecret` | **Unsupported, with its own message** (see below) |
 | `opLoadEnvironment`, `infisicalBulk(path=, tag=)`, `dopplerBulk()` | Return a JSON object for `@setValuesBulk(…)` | `BULK` with a message per function (see below); as an item value `UNSUPPORTED` / `BULK_ONLY` |
@@ -567,7 +567,7 @@ type's sensitivity ranks below `@sensitive` / `@public` and above `@defaultSensi
   | Function | Reference |
   |---|---|
   | `infisical([name], [path])` | `infisical://[environment:][secretPath/]NAME?project=projectId` (`@initInfisical`); name defaults to the item; `allowMissing` (call or init) |
-  | `vaultSecret([ref], key=, raw=)` | `ref` = `path[#key]`, path defaults to `defaultPath`, `pathPrefix` prepended, first segment = mount; field = `key=` > `#key` > item name; `raw=true` → `vault://mount/path#*` (`Mapped.singleField`): one field gives its value, more a JSON object of string values; `namespace` → `?namespace=` |
+  | `vaultSecret([ref], key=, raw=)` | `ref` = `path[#key]`, path defaults to `defaultPath`, `pathPrefix` prepended, first segment = mount; field = `key=` > `#key` > item name; `raw=true` → `vault://mount/path#*` (`Mapped.singleField`): one field gives its value, more the JSON object as stored (types kept); `namespace` → `?namespace=` |
   | `op(ref)` | the `op://` text, `?connection=` added for a mapped instance; `OnePasswordGrammar` refuses `?attribute=otp` |
   | `doppler([name])` | `doppler://config:NAME?project=project` |
   | `awsSecret([ref], key=)` | `aws-sm://namePrefix+name#key`; a key with a dot also carries `Mapped.jsonPath` (tried when no top-level key has the whole name); without a key `#*`: a plain-string secret (one key named like the name's last segment) gives its string, otherwise the JSON of the fields |
@@ -635,13 +635,18 @@ can still be named (`infisical("OLD")` → `infisical("NEW")`, a folder → `inf
 
 Left out: `@setValuesBulk` (also `infisicalBulk`, `dopplerBulk`, `opLoadEnvironment`; see the decision above), `random*`,
 `remap`, `regex`, `domainFromUrl`, `awsParam` (Parameter Store isn't a provider; see above), `vaultToken` (refused), directory
-imports, `@disable`, terminals, rewriting calls of named instances or with dynamic arguments, typed JSON in Vault `raw=true` and in
-whole AWS secrets (EnvBridge's clients give field values as strings, so `{"port":5432}` comes back as `{"port":"5432"}`; varlock
-passes the stored JSON through), binary AWS secrets (varlock decodes `SecretBinary` as UTF-8; EnvBridge refuses them), empty
-Infisical values (varlock 2.1.3 fails on them; EnvBridge passes ""), varlock's process-environment precedence over file values
-(EnvBridge: the configuration wins, then files, then the IDE's environment for names no file defines). Edge: an AWS dotted key
-whose first segment holds a *string* that is itself JSON text is walked into by EnvBridge (the client can't tell it from a nested
-object); varlock would not.
+imports, `@disable`, terminals, rewriting calls of named instances or with dynamic arguments, `null` fields in Vault `raw=true`
+and whole AWS secrets (they come back as `""`; varlock keeps `null`), key order of a whole AWS secret beyond what the JSON
+object keeps, binary AWS secrets (varlock decodes `SecretBinary` as UTF-8; EnvBridge refuses them), empty Infisical values
+(varlock 2.1.3 fails on them; EnvBridge passes ""), varlock's process-environment precedence over file values (EnvBridge: the
+configuration wins, then files, then the IDE's environment for names no file defines).
+
+**Typed JSON.** Vault `raw=true` (several fields) and a whole AWS JSON secret pass the stored JSON through with its types, as
+varlock does (`{"port":5432}` stays a number). `SecretEntry.jsonValue` (default false) marks a value that is the JSON text of a
+non-string field; only the Vault provider (`VaultApi.readFields`, `isJson`) and the AWS client set it, other callers keep reading
+the same text as before. `VarlockLaunch.json` rebuilds the object from it (a marked value that doesn't parse stays a string), and
+an AWS dotted key only walks into a field marked as JSON, so a string holding JSON text isn't walked into, as in varlock. The
+whole value is masked as a secret like any other.
 
 Tests: `VarlockTest` (expansion, refusals and explained unsupported functions, instance detection for every plugin, named
 arguments, `allowMissing` precedence, mapping both ways, AWS dotted keys and `jsonPath`, the editor finder, evaluation, cycles,
