@@ -220,6 +220,7 @@
   folder is only a default for new secrets and the tool window. References written the old way (`infisical://prod/KEY`) now
   name folder `/prod`; a launch with one stops and says what to write instead
 - Completion always shows each key's folder; after `infisical://workers/` it lists that folder's keys
+- Tested against Vault 2.2, OpenBao 2.7 and Infisical v0.167.17; Rider 2026.3 added to the verified IDEs
 
 ### Added
 

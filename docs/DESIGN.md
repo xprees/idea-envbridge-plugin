@@ -291,7 +291,7 @@ result is kept with the node until the folder is read again) or when the Edit di
 |---|---|
 | Tags, rotation flag, reminder of each secret | `GET /api/v4/secrets` (already used): `secrets[].tags[] {id, slug, name, color}`, `isRotatedSecret`, `rotationId`, `secretReminderRepeatDays`, `secretReminderNote` |
 | One secret's description, without its value | `GET /api/v4/secrets?…&viewSecretValue=false&includeImports=false&recursive=false`, picking the shared secret by key |
-| The project's tags | `GET /api/v1/projects/{projectId}/tags` → `tags[] {id, slug, …}`; on 404 (older instances) the deprecated `GET /api/v1/workspace/{projectId}/tags` → `workspaceTags[]`. Both exist in the pinned v0.167.13 |
+| The project's tags | `GET /api/v1/projects/{projectId}/tags` → `tags[] {id, slug, …}`; on 404 (older instances) the deprecated `GET /api/v1/workspace/{projectId}/tags` → `workspaceTags[]`. Both exist in the pinned v0.167.17 |
 | Set tags | `PATCH /api/v4/secrets/{name}` with `tagIds` (and nothing else when only tags change); `POST /api/v4/secrets/{name}` with `tagIds` for a new secret. The backend **replaces** the secret's tags with `tagIds` (it deletes the secret's tag links, then inserts the given ones; `secret-v2-bridge-fns.ts`), so an empty list removes all |
 | The project's rotations | `GET /api/v2/secret-rotations?projectId=` → `secretRotations[] {id, name, type, isAutoRotationEnabled, lastRotatedAt, nextRotationAt, …}` (every rotation type) |
 | Rotate now | `POST /api/v2/secret-rotations/{type}/{rotationId}/rotate-secrets` (the route is per rotation type: `postgres-credentials`, `aws-iam-user-secret`, …; the type comes from the listing) |
@@ -346,7 +346,7 @@ and the recursive listing (nested tags), an item named explicitly still read, th
 badges and the `key=value` parser. Integration: `VaultIntegrationTest` / `OpenBaoIntegrationTest` read seeded
 `custom_metadata`, write, replace and clear it (an empty map clears it on both servers), get 403 where the policy allows only
 reading metadata (the value write still works) and none at all; `InfisicalIntegrationTest` lists the seeded tags, creates a
-secret with a tag, changes and clears tags, and copies a secret with its tags (v0.167.13). Secret rotations need a database
+secret with a tag, changes and clears tags, and copies a secret with its tags (v0.167.17). Secret rotations need a database
 or cloud connection to rotate, so they are tested against the mock only.
 
 ## Editor integration (M3, done)
