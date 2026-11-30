@@ -303,7 +303,9 @@ object EnvFileReferences {
         }
         for (layer in layers) {
             layer.spec.rootDecorator("setValuesBulk")?.let { bulk ->
-                val function = ((bulk.args?.firstOrNull()?.value ?: bulk.value) as? EnvSpecValue.Call)?.name ?: "setValuesBulk"
+                // enabled=false: varlock loads nothing either
+                if ((bulk.args?.lastOrNull { it.key == "enabled" }?.value as? EnvSpecValue.Literal)?.let { it.quote == null && it.value == "false" } == true) return@let
+                val function = ((bulk.args?.firstOrNull { it.key == null }?.value ?: bulk.value) as? EnvSpecValue.Call)?.name ?: "setValuesBulk"
                 problems += VarlockLocatedProblem(VarlockProblem(Code.BULK, null, listOf("$function()")), location(layer, bulk))
             }
         }

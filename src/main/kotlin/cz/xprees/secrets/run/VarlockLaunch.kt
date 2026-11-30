@@ -63,10 +63,12 @@ class VarlockLaunchException(val problems: List<VarlockLocatedProblem>) :
  * secret functions through EnvBridge connections ([LaunchSecretResolver.fetcher]).
  *
  * **Instances to connections** (`@initInfisical(id=prod, …)`, `infisical(prod, "KEY")`): an instance whose `@init…` names a server
- * (`siteUrl=` of Infisical, `url=` of Vault, `region=` of AWS) uses the EnvBridge connection of that provider with that URL /
- * region, and fails when there is none (EnvBridge never connects to a server the user didn't add); otherwise a named instance uses
- * the connection of that provider **named like the instance** (case-insensitive), if any; otherwise the project's binding chooses
- * the connection, as for `infisical://` references. Credentials in `@init…` are never read.
+ * (`siteUrl=` of Infisical, `url=` of Vault, `connectHost=` of 1Password: a Connect connection) uses the EnvBridge connection of
+ * that provider with that URL, and fails when there is none (EnvBridge never connects to a server the user didn't add); AWS's
+ * `region=` narrows to the connections of that region, failing likewise. Among the rest, a named instance uses the connection
+ * **named like the instance** (case-insensitive), else `account=` (1Password) / `profile=` (AWS) prefer a connection with that
+ * option; otherwise the project's binding chooses the connection, as for `infisical://` references (with `region=`: the first
+ * connection of that region). Credentials in `@init…` are never read.
  */
 object VarlockLaunch {
 
@@ -122,25 +124,33 @@ object VarlockLaunch {
         fun secret(call: SecretCall, args: List<String?>, named: Map<String, String?>): VarlockValue {
             val init = init(call.provider, call.instance)
             val connection = connectionFor(call.provider, call.instance, init, call.itemKey)
+            fun invalid(e: IllegalArgumentException) = VarlockException(VarlockProblem(Code.INVALID_CALL, call.itemKey, listOf("${call.function}()", e.message.orEmpty())))
             val mapped = try {
                 VarlockSecrets.map(call.provider, call.itemKey, args, named, init, connection?.id)
             } catch (e: IllegalArgumentException) {
-                throw VarlockException(VarlockProblem(Code.INVALID_CALL, call.itemKey, listOf("${call.function}()", e.message.orEmpty())))
+                throw invalid(e)
             }
-            val reference = mapped.reference
+            // awsSecret("team/app") names a secret by its literal name: the connection's name layout says how it reads that name
+            val reference = if (call.provider != VarlockProvider.AWS) mapped.reference else try {
+                SecretProvider.byScheme(mapped.reference.scheme)?.referenceForLiteralName(fetcher.connection(mapped.reference), mapped.reference) ?: mapped.reference
+            } catch (e: IllegalArgumentException) {
+                throw invalid(e)
+            }
             if (mapped.whole) {
                 val entries = fetcher.entries(reference).filter { !it.valueHidden }
                 if (entries.isEmpty()) return missing(call, mapped.allowMissing, fetcher.scope(reference))
                 val scope = fetcher.scope(reference)
                 val single = entries.singleOrNull()
-                val value = if (single != null && single.key == mapped.plainKey) single.value.reveal() else json(entries.associate { it.key to it.value.reveal() })
+                val value = if (single != null && (mapped.singleField || single.key == mapped.plainKey)) single.value.reveal() else json(entries.associate { it.key to it.value.reveal() })
                 val uses = entries.map { SecretUse(reference.copy(key = it.key), scope, it.value.reveal()) }
                 uses.forEach { functions[it.reference] = call.function }
                 return VarlockValue(value, uses.toSet())
             }
-            val entry = fetcher.secret(reference) ?: return missing(call, mapped.allowMissing, fetcher.scope(reference))
+            val value = fetcher.secret(reference)?.value?.reveal()
+                ?: mapped.jsonPath?.let { path -> fetcher.secret(reference.copy(key = path.first()))?.let { jsonPath(it.value.reveal(), path.drop(1)) } }
+                ?: return missing(call, mapped.allowMissing, fetcher.scope(reference))
             functions[reference] = call.function
-            return VarlockValue(entry.value.reveal(), setOf(SecretUse(reference, fetcher.scope(reference), entry.value.reveal())))
+            return VarlockValue(value, setOf(SecretUse(reference, fetcher.scope(reference), value)))
         }
 
         val evaluator = VarlockEvaluator(plan.definitions, ::external, plan.environment, ::secret)
@@ -181,6 +191,29 @@ object VarlockLaunch {
         com.google.gson.JsonObject().apply { values.forEach { (k, v) -> addProperty(k, v) } }.toString()
 
     /**
+     * The rest of an AWS dotted key ([path]) inside [text], the value of its first segment (a nested object or array, which the
+     * AWS client gives as JSON text), as the plugin's `lookupJsonKey` reads it: strings as they are, other scalars as their text,
+     * objects and arrays as JSON. Null when [text] isn't a JSON object or array, or the path doesn't lead anywhere.
+     */
+    internal fun jsonPath(text: String, path: List<String>): String? {
+        var current: com.google.gson.JsonElement = runCatching { com.google.gson.JsonParser.parseString(text) }.getOrNull() ?: return null
+        if (!current.isJsonObject && !current.isJsonArray) return null
+        for (segment in path) {
+            current = when {
+                current.isJsonObject && current.asJsonObject.has(segment) -> current.asJsonObject.get(segment)
+                current.isJsonArray -> segment.toIntOrNull()?.takeIf { it in 0 until current.asJsonArray.size() && segment == it.toString() }
+                    ?.let { current.asJsonArray.get(it) } ?: return null
+                else -> return null
+            }
+        }
+        return when {
+            current.isJsonNull -> "null"
+            current.isJsonPrimitive && current.asJsonPrimitive.isString -> current.asString
+            else -> current.toString()
+        }
+    }
+
+    /**
      * The EnvBridge connection an instance maps to (see the class comment), or null for the binding's choice.
      *
      * @throws VarlockException when the instance names a server no connection has
@@ -191,22 +224,37 @@ object VarlockLaunch {
         val server = when (provider) {
             VarlockProvider.INFISICAL -> init["siteUrl"]
             VarlockProvider.VAULT -> init["url"]
+            VarlockProvider.ONEPASSWORD -> init["connectHost"]
             else -> null
         }?.takeIf { it.isNotBlank() }
         if (server != null) {
             val wanted = SecretConnection.normalizeBaseUrl(server)
-            return candidates.firstOrNull { wanted != null && it.baseUrl.equals(wanted, ignoreCase = true) }
+            // A 1Password Connect server: only connections that sign in to a Connect server have its URL
+            val pool = if (provider == VarlockProvider.ONEPASSWORD) candidates.filter { it.authMethodId == ONE_PASSWORD_CONNECT } else candidates
+            return pool.firstOrNull { wanted != null && it.baseUrl.equals(wanted, ignoreCase = true) }
                 ?: throw VarlockException(VarlockProblem(Code.NO_CONNECTION, key, listOf(provider.initDecorator, server)))
         }
-        if (provider == VarlockProvider.AWS) {
-            init["region"]?.takeIf { it.isNotBlank() }?.let { region ->
-                return candidates.firstOrNull { it.option("region")?.trim().equals(region.trim(), ignoreCase = true) }
-                    ?: throw VarlockException(VarlockProblem(Code.NO_CONNECTION, key, listOf(provider.initDecorator, region)))
-            }
+        var pool = candidates
+        val region = init["region"]?.takeIf { provider == VarlockProvider.AWS && it.isNotBlank() }
+        if (region != null) {
+            pool = candidates.filter { it.option("region")?.trim().equals(region.trim(), ignoreCase = true) }
+            if (pool.isEmpty()) throw VarlockException(VarlockProblem(Code.NO_CONNECTION, key, listOf(provider.initDecorator, region)))
         }
-        if (instance == DEFAULT_INSTANCE) return null
-        return candidates.firstOrNull { it.name.equals(instance, ignoreCase = true) }
+        // A named instance: the connection named like it
+        if (instance != DEFAULT_INSTANCE) pool.firstOrNull { it.name.equals(instance, ignoreCase = true) }?.let { return it }
+        // @initOp(account=…) / @initAws(profile=…): a connection with that account / profile, if there is one (no failure otherwise:
+        // a connection often leaves them to the CLI's default)
+        val preference = when (provider) {
+            VarlockProvider.ONEPASSWORD -> init["account"]?.let { "account" to it }
+            VarlockProvider.AWS -> init["profile"]?.let { "profile" to it }
+            else -> null
+        }?.takeIf { it.second.isNotBlank() }
+        if (preference != null) pool.firstOrNull { it.option(preference.first)?.trim().equals(preference.second.trim(), ignoreCase = true) }?.let { return it }
+        return if (region != null) pool.first() else null
     }
+
+    /** `OnePasswordAuthMethods.CONNECT`: connections that read from a 1Password Connect server (their base URL is its URL). */
+    private const val ONE_PASSWORD_CONNECT = "connect"
 
     /** The user-visible message for [problem]: names keys, functions and paths, never values. */
     fun message(problem: VarlockProblem): String {
@@ -214,13 +262,25 @@ object VarlockLaunch {
         val a = problem.args
         return when (problem.code) {
             Code.REFUSED -> SecretsBundle.message("varlock.problem.refused." + VarlockProblem.RefusalReason.valueOf(a[1]).name.lowercase(), key, a[0])
-            Code.UNSUPPORTED -> SecretsBundle.message("varlock.problem.unsupported", key, a[0])
+            Code.UNSUPPORTED -> when (val reason = a.getOrNull(1)) {
+                null -> SecretsBundle.message("varlock.problem.unsupported", key, a[0])
+                else -> SecretsBundle.message("varlock.problem.unsupported." + VarlockProblem.UnsupportedReason.valueOf(reason).name.lowercase(), key, a[0])
+            }
             Code.INVALID_CALL -> SecretsBundle.message("varlock.problem.invalid", key, a[0], a.getOrElse(1) { "" })
             Code.UNKNOWN_INSTANCE -> SecretsBundle.message("varlock.problem.instance", key, a[0], a[1])
             Code.CYCLE -> SecretsBundle.message("varlock.problem.cycle", a.joinToString(" → "))
             Code.NO_ENVIRONMENT -> SecretsBundle.message("varlock.problem.environment", key)
-            Code.MISSING_SECRET -> SecretsBundle.message("varlock.problem.missing", key, a[0], a[1])
-            Code.BULK -> SecretsBundle.message("varlock.problem.bulk", a[0])
+            // Only Infisical and 1Password know allowMissing
+            Code.MISSING_SECRET -> SecretsBundle.message(
+                if (VarlockProvider.ofFunction(a[0].removeSuffix("()"))?.allowMissing == false) "varlock.problem.missing.strict" else "varlock.problem.missing",
+                key, a[0], a[1],
+            )
+            Code.BULK -> when (a[0].removeSuffix("()")) {
+                "infisicalBulk" -> SecretsBundle.message("varlock.problem.bulk.infisical")
+                "dopplerBulk" -> SecretsBundle.message("varlock.problem.bulk.doppler")
+                "opLoadEnvironment" -> SecretsBundle.message("varlock.problem.bulk.op")
+                else -> SecretsBundle.message("varlock.problem.bulk", a[0])
+            }
             Code.IMPORT_OUTSIDE -> SecretsBundle.message("varlock.problem.import.outside", a[0])
             Code.IMPORT_MISSING -> SecretsBundle.message("varlock.problem.import.missing", a[0])
             Code.SECRET_IN_DECORATOR -> SecretsBundle.message("varlock.problem.decorator", a[0])

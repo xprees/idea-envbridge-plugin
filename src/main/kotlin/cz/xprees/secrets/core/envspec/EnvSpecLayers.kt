@@ -76,7 +76,7 @@ class EnvSpecLayers private constructor(
             class Merged(val required: Boolean, val sensitive: Boolean) {
                 var explicitRequired: Boolean? = null
                 var explicitSensitive: Boolean? = null
-                var internal = false
+                var internal: Boolean? = null
                 var type: EnvSpecType? = null
             }
             val merged = LinkedHashMap<String, Merged>()
@@ -100,7 +100,10 @@ class EnvSpecLayers private constructor(
                 }
             }
             return EnvSpecLayers(
-                merged.mapValues { (key, m) -> Key(key, m.explicitRequired ?: m.required, m.explicitSensitive ?: m.sensitive, m.internal, m.type) },
+                // A plugin data type (@type=opServiceAccountToken) ranks below @sensitive / @internal and above the file defaults
+                merged.mapValues { (key, m) ->
+                    Key(key, m.explicitRequired ?: m.required, m.explicitSensitive ?: m.type?.impliesSensitive ?: m.sensitive, m.internal ?: m.type?.impliesInternal ?: false, m.type)
+                },
             )
         }
 

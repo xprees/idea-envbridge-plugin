@@ -83,7 +83,14 @@ class VarlockTest {
         assertThat(problem("K=fallback(\$A, cache(exec(\"x\"), ttl=1h))").code).isEqualTo(Code.REFUSED)
         assertThat(problem("K=randomUuid()")).isEqualTo(VarlockProblem(Code.UNSUPPORTED, "K", listOf("randomUuid()")))
         assertThat(problem("K=bitwardenSecret(\"x\")").args).containsExactly("bitwardenSecret()")
-        assertThat(problem("K=awsParam(\"/x\")").code).isEqualTo(Code.UNSUPPORTED)
+        // Parameter Store and bulk loaders as values: unsupported, with the reason; vaultToken() would hand out a credential
+        assertThat(problem("K=awsParam(\"/x\")")).isEqualTo(VarlockProblem(Code.UNSUPPORTED, "K", listOf("awsParam()", "SSM")))
+        assertThat(problem("K=awsParam()").args).containsExactly("awsParam()", "SSM")
+        assertThat(problem("K=dopplerBulk()").args).containsExactly("dopplerBulk()", "BULK_ONLY")
+        assertThat(problem("K=infisicalBulk(path=\"/x\")").args).containsExactly("infisicalBulk()", "BULK_ONLY")
+        assertThat(problem("K=opLoadEnvironment(abc)").args).containsExactly("opLoadEnvironment()", "BULK_ONLY")
+        assertThat(problem("K=vaultToken()")).isEqualTo(VarlockProblem(Code.REFUSED, "K", listOf("vaultToken()", "CREDENTIAL")))
+        assertThat(problem("K=vaultSecret(\"secret/a\", raw=false)").args).containsExactly("vaultSecret()", "expects raw=true")
         assertThat(problem("K=eq(a)").code).isEqualTo(Code.INVALID_CALL)
         assertThat(problem("K=infisical(prod, \"KEY\", \"/p\")")).isEqualTo(VarlockProblem(Code.UNKNOWN_INSTANCE, "K", listOf("infisical()", "prod")))
         assertThat(problem("K=op()").code).isEqualTo(Code.INVALID_CALL)
@@ -105,6 +112,21 @@ class VarlockTest {
         assertThat(call("K=op(prod, op://Dev/Db/password)", mapOf(VarlockProvider.ONEPASSWORD to setOf("prod"))).positional)
             .containsExactly(VarlockExpr.Text("op://Dev/Db/password"))
         assertThat(call("K=vaultSecret(\"secret/a\", raw=true)").named).containsEntry("raw", VarlockExpr.Text("true", true))
+        // doppler(id, name) and awsSecret(id, name): two arguments are always instance and name (doppler-plugin 2.0.2, aws 1.3.0)
+        val doppler = call("K=doppler(prod, \"DATABASE_URL\")", mapOf(VarlockProvider.DOPPLER to setOf("prod")))
+        assertThat(doppler.instance).isEqualTo("prod")
+        assertThat(doppler.positional).containsExactly(VarlockExpr.Text("DATABASE_URL"))
+        assertThat(call("K=awsSecret(eu, \"db-connection\")", mapOf(VarlockProvider.AWS to setOf("eu"))).instance).isEqualTo("eu")
+        assertThat(call("K=awsSecret(_default, \"db\")").instance).isEqualTo(DEFAULT_INSTANCE)
+        assertThat(problem("K=doppler(prod, \"X\")")).isEqualTo(VarlockProblem(Code.UNKNOWN_INSTANCE, "K", listOf("doppler()", "prod")))
+        assertThat(problem("K=awsSecret(\$REGION, \"x\")").args).containsExactly("awsSecret()", "expects the instance ID first")
+        assertThat(problem("K=doppler(a, b, c)").args).containsExactly("doppler()", "expects at most 2 arguments")
+        // A single-quoted first argument is static too
+        assertThat(call("K=awsSecret('eu', \"x\")", mapOf(VarlockProvider.AWS to setOf("eu"))).instance).isEqualTo("eu")
+        // Named arguments a plugin doesn't read are dropped, as varlock ignores them
+        assertThat(call("K=doppler(\"X\", allowMissing=true)").named).isEmpty()
+        assertThat(call("K=awsSecret(\"x\", key=k, foo=bar)").named.keys).containsExactly("key")
+        assertThat(call("K=op(op://a/b/c, allowMissing=true)").named.keys).containsExactly("allowMissing")
     }
 
     private fun map(provider: VarlockProvider, vararg args: String, named: Map<String, String> = emptyMap(), init: Map<String, String> = emptyMap(), key: String = "DB_PASSWORD", connection: String? = null) =
@@ -120,6 +142,14 @@ class VarlockTest {
             .isEqualTo(SecretReference("infisical", "DB", "prod", "/database", projectId = "p1", connectionId = "Work"))
         assertThat(map(VarlockProvider.INFISICAL, named = mapOf("allowMissing" to "true")).allowMissing).isTrue()
         assertThat(map(VarlockProvider.INFISICAL, init = mapOf("allowMissing" to "true")).allowMissing).isTrue()
+        // The function's allowMissing wins over the instance's, also when false (infisical-plugin 2.1.3)
+        assertThat(map(VarlockProvider.INFISICAL, named = mapOf("allowMissing" to "false"), init = mapOf("allowMissing" to "true")).allowMissing).isFalse()
+        assertThat(map(VarlockProvider.INFISICAL, init = mapOf("allowMissing" to "false")).allowMissing).isFalse()
+        assertThat(map(VarlockProvider.ONEPASSWORD, "op://a/b/c", init = mapOf("allowMissing" to "true")).allowMissing).isTrue()
+        // Plugins without allowMissing always fail on a missing secret
+        assertThat(map(VarlockProvider.DOPPLER, named = mapOf("allowMissing" to "true")).allowMissing).isFalse()
+        assertThat(map(VarlockProvider.AWS, named = mapOf("allowMissing" to "true")).allowMissing).isFalse()
+        assertThat(map(VarlockProvider.VAULT, "secret/a/b", named = mapOf("allowMissing" to "true")).allowMissing).isFalse()
         assertThatThrownBy { map(VarlockProvider.INFISICAL, "") }.hasMessage("names no secret")
     }
 
@@ -131,6 +161,8 @@ class VarlockTest {
         assertThat(map(VarlockProvider.VAULT, "secret/db/config", named = mapOf("key" to "PORT")).reference.key).isEqualTo("PORT")
         val raw = map(VarlockProvider.VAULT, "secret/db/config", named = mapOf("raw" to "true"))
         assertThat(raw.whole).isTrue()
+        // A secret with one field is that field's value (hashicorp-vault-plugin 2.1.2's extractValueFromSecretData)
+        assertThat(raw.singleField).isTrue()
         assertThat(raw.reference.format()).isEqualTo("vault://secret/db/config#*")
         assertThatThrownBy { map(VarlockProvider.VAULT, "secret/db#x", named = mapOf("raw" to "true")) }.hasMessageContaining("raw=true")
         assertThat(map(VarlockProvider.VAULT, init = mapOf("defaultPath" to "secret/myapp/config")).reference.format())
@@ -160,6 +192,36 @@ class VarlockTest {
         assertThat(whole.plainKey).isEqualTo("stripe-key")
         assertThat(whole.reference.format()).isEqualTo("aws-sm://payments/stripe-key#*")
         assertThat(map(VarlockProvider.AWS, "stripe-key#k", init = mapOf("namePrefix" to "prod/api/")).reference.format()).isEqualTo("aws-sm://prod/api/stripe-key#k")
+        // Without arguments the item key is the name, with the prefix; a plain-string secret's key is its last segment
+        val inferred = map(VarlockProvider.AWS, init = mapOf("namePrefix" to "prod/api/"))
+        assertThat(inferred.reference.format()).isEqualTo("aws-sm://prod/api/DB_PASSWORD#*")
+        assertThat(inferred.plainKey).isEqualTo("DB_PASSWORD")
+        // key= wins over #key; an empty key reads the whole secret
+        assertThat(map(VarlockProvider.AWS, "creds#host", named = mapOf("key" to "port")).reference.key).isEqualTo("port")
+        assertThat(map(VarlockProvider.AWS, "creds#").whole).isTrue()
+        assertThat(map(VarlockProvider.AWS, "creds#").plainKey).isEqualTo("creds")
+        // A dotted key: a path into nested JSON unless a top-level key has the whole name (aws 1.3.0's lookupJsonKey)
+        val nested = map(VarlockProvider.AWS, "creds#db.host")
+        assertThat(nested.reference.key).isEqualTo("db.host")
+        assertThat(nested.jsonPath).containsExactly("db", "host")
+        assertThat(map(VarlockProvider.AWS, "creds#host").jsonPath).isNull()
+        // An ARN is passed on as the secret ID
+        assertThat(map(VarlockProvider.AWS, "arn:aws:secretsmanager:eu-west-1:123456789012:secret:app-AbCdEf#k").reference.environment)
+            .isEqualTo("arn:aws:secretsmanager:eu-west-1:123456789012:secret:app-AbCdEf")
+    }
+
+    @Test
+    fun `nested JSON keys are read as the AWS plugin reads them`() {
+        val json = """{"host":"db","port":5432,"tls":true,"none":null,"replicas":[{"host":"r1"}],"opts":{"a":{"b":"c"}}}"""
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.jsonPath("""{"host":"db"}""", listOf("host"))).isEqualTo("db")
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.jsonPath(json, listOf("port"))).isEqualTo("5432")
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.jsonPath(json, listOf("tls"))).isEqualTo("true")
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.jsonPath(json, listOf("none"))).isEqualTo("null")
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.jsonPath(json, listOf("replicas", "0", "host"))).isEqualTo("r1")
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.jsonPath(json, listOf("opts", "a"))).isEqualTo("""{"b":"c"}""")
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.jsonPath(json, listOf("opts", "x"))).isNull()
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.jsonPath(json, listOf("replicas", "01"))).isNull()
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.jsonPath("plain text", listOf("a"))).isNull()
     }
 
     @Test

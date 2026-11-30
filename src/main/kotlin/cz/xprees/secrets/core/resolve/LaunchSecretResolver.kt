@@ -86,6 +86,9 @@ class LaunchSecretResolver(private val project: Project) {
 
         private fun bindingOf(reference: SecretReference) = bindings.binding(providerOf(reference), environment, reference.connectionId)
 
+        /** The connection [reference] is read through (its `?connection=`, else the binding's). */
+        fun connection(reference: SecretReference): cz.xprees.secrets.core.model.SecretConnection = bindingOf(reference).connection
+
         /** The scope [reference] reads (the binding fills in what it leaves open). */
         fun scope(reference: SecretReference): SecretScope {
             val binding = bindingOf(reference)

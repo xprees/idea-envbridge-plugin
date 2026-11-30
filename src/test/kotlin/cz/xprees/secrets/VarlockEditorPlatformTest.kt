@@ -202,8 +202,53 @@ class VarlockEditorPlatformTest : BasePlatformTestCase() {
     }
 
     fun `test a header that loads an unknown plugin silences unknown functions`() {
-        myFixture.configureByText(".env.schema", "# @plugin(@acme/varlock-doppler)\n# ---\nA=doppler(KEY)\n")
+        myFixture.configureByText(".env.schema", "# @plugin(@acme/varlock-bitwarden)\n# ---\nA=bwSecret(KEY)\n")
         assertThat(problems().filter { "function" in it }).isEmpty()
+    }
+
+    fun `test the Doppler and AWS plugins are known`() {
+        // Loaded: their functions are known, also @initDoppler / @initAws no longer count as unknown plugins
+        myFixture.configureByText(
+            ".env.schema",
+            "# @plugin(@varlock/doppler-plugin) @plugin(@varlock/aws-secrets-plugin)\n# @initAws(region=eu-west-1)\n# ---\n" +
+                "A=doppler()\nB=awsSecret(\"x#k\")\nC=awsParam(\"/x\")\nD=frobnicate()\n",
+        )
+        val loaded = problems()
+        assertThat(loaded).contains("Unknown function frobnicate()")
+        assertThat(loaded.joinToString("\n")).doesNotContain("doppler()", "awsSecret()", "awsParam()")
+        // Not loaded: their plugin is named
+        myFixture.configureByText(".env.schema", "# ---\nA=doppler()\nB=awsSecret()\n")
+        assertThat(problems()).contains(
+            "doppler() comes from the Doppler plugin, which no header loads: add @plugin(…) and @initDoppler(…) to the header of .env.schema",
+            "awsSecret() comes from the AWS plugin, which no header loads: add @plugin(…) and @initAws(…) to the header of .env.schema",
+        )
+    }
+
+    fun `test plugin init parameters and data types are completed`() {
+        myFixture.configureByText(".env.schema", "# @initDoppler(project=backend, <caret>)\n# ---\n")
+        myFixture.completeBasic()
+        assertThat(myFixture.lookupElementStrings).contains("config=", "serviceToken=", "cacheTtl=", "id=").doesNotContain("project=", "region=")
+
+        myFixture.configureByText(".env.schema", "# @initAws(reg<caret>)\n# ---\n")
+        myFixture.completeBasic()
+        myFixture.checkResult("# @initAws(region=<caret>)\n# ---\n")
+
+        myFixture.configureByText(".env.schema", "# @initInfisical(projectId=<caret>)\n# ---\n")
+        myFixture.completeBasic()
+        assertThat(myFixture.lookupElementStrings).contains("forEnv", "concat").doesNotContain("environment=")
+
+        myFixture.configureByText(".env.schema", "# @type=<caret>\nA=1\n")
+        myFixture.completeBasic()
+        assertThat(myFixture.lookupElementStrings).contains(
+            "opServiceAccountToken", "opConnectToken", "infisicalClientId", "infisicalClientSecret", "vaultToken", "dopplerServiceToken", "awsAccessKey", "awsSecretKey",
+        )
+    }
+
+    fun `test plugin data types are checked`() {
+        myFixture.configureByText(".env.schema", "# @type=awsAccessKey\nA=not-a-key\n# @type=dopplerServiceToken\nB=dp.st.x\n# @type=opServiceAccountToken\nC=ops_abc\n")
+        val problems = problems()
+        assertThat(problems.filter { "awsAccessKey" in it }).hasSize(1)
+        assertThat(problems.joinToString("\n")).doesNotContain("dopplerServiceToken", "opServiceAccountToken", "Unknown type")
     }
 
     fun `test plain values are checked against the types of other layers`() {
@@ -236,6 +281,11 @@ class VarlockEditorPlatformTest : BasePlatformTestCase() {
             assertThat(VarlockDocs.function(function.name)).describedAs(function.name).isNotNull().doesNotContain("varlock.doc")
         }
         assertThat(VarlockDocs.decorator("redactLogs")).contains("@redactLogs is deprecated in varlock; use @redact")
+        // Plugin decorators list their parameters and link to the plugin's page
+        assertThat(VarlockDocs.decorator("initAws")).contains("region, namePrefix, profile").contains("secretAccessKey").contains("https://varlock.dev/plugins/aws-secrets/")
+        assertThat(VarlockDocs.decorator("initDoppler")).contains("project, config").contains("serviceToken")
+        assertThat(VarlockDocs.function("awsParam")).contains("Parameter Store").contains("https://varlock.dev/plugins/aws-secrets/")
+        assertThat(VarlockDocs.function("doppler")).contains("Doppler plugin").contains("@initDoppler")
     }
 
     fun `test references and imports lead to their definitions`() {
