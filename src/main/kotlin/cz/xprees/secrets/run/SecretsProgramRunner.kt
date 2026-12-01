@@ -92,7 +92,7 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
                 // Refused varlock functions (exec(), keychain(), …) stop the launch before anything is fetched
                 VarlockLaunch.checkProblems(files.varlock)
                 val plan = resolver.plan(files.envs).also { plan = it }
-                val resolved = resolver.resolve(plan, environment = override)
+                val resolved = resolver.resolve(plan, environment = override, variableEnvironments = files.variableEnvironments)
                 result = VarlockLaunch.resolve(environment.project, files, resolved, resolver, override ?: SecretBindingService.environmentOverride(configured))
             }
 

@@ -24,6 +24,20 @@
   placeholders and keys no longer used. **Create .env from Template…** creates `.env` or `.env.local` from a template, binding
   every key that is a secret of the bound environment (`KEY= # infisical://KEY`) and copying placeholders otherwise; it asks
   before replacing a file. Secret values are never written to any file
+- **Environment names in `.env` file names.** Built-in aliases `dev` ↔ `development`, `prod` ↔ `production`, `stage` ↔
+  `staging`, `test` ↔ `testing`: with *Layered .env files*, environment `dev` reads `.env.development` and
+  `.env.development.local` next to `.env.dev` and `.env.dev.local` (`.local` files above shared ones, the environment's own name
+  winning within each), and `production` also reads `.env.prod`. A new table in *Settings › Tools › EnvBridge › This Project*
+  (*.env file names of environments*, empty by default) replaces the aliases per environment (`prod` → `live, production`);
+  suffixes are checked to be plain file name parts
+- **References in `.env.production` read production.** A reference without an environment in `.env.<name>` or
+  `.env.<name>.local`, where the name belongs to an environment of the bound project (`.env.production` → `prod`, also through the
+  table), reads that environment: in the editor (hints, hover and gutter actions, the missing-secret inspection, completion,
+  *Bind to Secret* / *Extract Value*) and at launch whenever such a file is read (attached, or layered), as an explicit `?env=`
+  would, so the production guard asks before such values are used. *Move File to Secret Manager…* picks its environment by
+  the same rule (with the table). `.env`, `.env.local`, `.env.schema`, `.env.defaults`, templates
+  (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`) and names no environment claims keep following the selected
+  environment
 
 - **AWS: read an older version of a secret.** `aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS` reads the version with
   that staging label, `?versionId=<id>` one version by its ID (not both at once). The default stays `AWSCURRENT`. Such references

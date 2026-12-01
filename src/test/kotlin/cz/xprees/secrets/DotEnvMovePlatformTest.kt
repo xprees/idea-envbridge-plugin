@@ -72,6 +72,9 @@ class DotEnvMovePlatformTest : BasePlatformTestCase() {
         assertThat(DotEnvMove.canMove(".env.production")).isTrue()
         assertThat(DotEnvMove.canMove(".env.example")).isFalse()
         assertThat(DotEnvMove.canMove(".env.sample")).isFalse()
+        // Defaults files hold no environment's values (dotenv-flow's .env.defaults, varlock's .env.schema)
+        assertThat(DotEnvMove.canMove(".env.defaults")).isFalse()
+        assertThat(DotEnvMove.canMove(".env.schema")).isFalse()
         assertThat(DotEnvMove.canMove("environment.ts")).isFalse()
     }
 
@@ -86,6 +89,11 @@ class DotEnvMovePlatformTest : BasePlatformTestCase() {
         assertThat(DotEnvMove.environmentForFile(".env.local", environments)).isNull()
         assertThat(DotEnvMove.environmentForFile(".env.staging", environments)).isNull()
         assertThat(DotEnvMove.environmentForFile(".env.staging", listOf("dev", "stage"))).isEqualTo("stage")
+        assertThat(DotEnvMove.environmentForFile(".env.example", environments)).isNull()
+        // The project's table, as the editor and launches use it
+        val names = cz.xprees.secrets.core.envspec.EnvFileNames(mapOf("prod" to listOf("live")))
+        assertThat(DotEnvMove.environmentForFile(".env.live", environments, names)).isEqualTo("prod")
+        assertThat(DotEnvMove.environmentForFile(".env.production", environments, names)).isNull()
     }
 
     fun `test create, overwrite and skip, then references in one undoable change`() {

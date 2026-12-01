@@ -16,7 +16,7 @@ class DotEnvComparisonTest {
 
     @Test
     fun `templates are recognized by name`() {
-        listOf(".env.example", ".env.sample", ".env.template", ".env.dist", ".env.schema", ".env.local.example", "example.env").forEach {
+        listOf(".env.example", ".env.sample", ".env.template", ".env.dist", ".env.schema", ".env.defaults", ".env.local.example", "example.env").forEach {
             assertThat(DotEnvComparison.isTemplate(it)).describedAs(it).isTrue()
         }
         listOf(".env", ".env.local", ".env.production", "app.env").forEach {

@@ -9,6 +9,7 @@ import com.intellij.openapi.components.StoragePathMacros
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.util.messages.Topic
+import cz.xprees.secrets.core.envspec.EnvFileNames
 
 /**
  * The project binding chosen in the IDE: which connection, project, environment and folder references fall back to.
@@ -40,6 +41,12 @@ class ProjectSecretsSettings(private val project: Project) :
         /** This project's production environments (comma-separated slugs); empty: the name pattern of the settings decides. */
         var productionEnvironments by string()
 
+        /**
+         * Environment -> `.env.[suffix]` file names, one row per line (`prod = production, live`), overriding the built-in aliases
+         * for that environment (see [cz.xprees.secrets.core.envspec.EnvFileNames]); empty: the built-in aliases only.
+         */
+        var envFileSuffixes by string()
+
         /** Whether new terminal tabs of this project get secrets (opt-in). */
         var terminalEnabled by property(false)
 
@@ -61,6 +68,9 @@ class ProjectSecretsSettings(private val project: Project) :
 
     /** The slugs of this project's production environments, or an empty set when the name pattern decides. */
     fun productionEnvironments(): Set<String> = parseEnvironments(state.productionEnvironments.orEmpty())
+
+    /** How this project's environments and `.env.[name]` file names map to each other (its table over the built-in aliases). */
+    fun envFileNames(): EnvFileNames = state.envFileSuffixes?.takeIf { it.isNotBlank() }?.let { EnvFileNames(EnvFileNames.parse(it)) } ?: EnvFileNames.DEFAULT
 
     fun interface BindingListener {
         fun bindingChanged()

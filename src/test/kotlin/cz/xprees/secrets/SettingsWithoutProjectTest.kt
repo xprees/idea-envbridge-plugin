@@ -44,4 +44,30 @@ class SettingsWithoutProjectTest : BasePlatformTestCase() {
         panel.productionField.text = "prod, live"
         assertTrue(panel.isModified())
     }
+
+    fun `test the env file name table is validated and stored`() {
+        val settings = cz.xprees.secrets.core.settings.ProjectSecretsSettings.getInstance(project)
+        try {
+            val panel = cz.xprees.secrets.ui.settings.ProjectBindingPanel(project)
+            com.intellij.ui.dsl.builder.panel { panel.build(this) }
+            panel.reset()
+            assertEquals(0, panel.fileSuffixModel.rowCount)
+            panel.fileSuffixModel.addRow(cz.xprees.secrets.ui.settings.ProjectBindingPanel.FileSuffixRow("prod", "production live"))
+            assertTrue(panel.isModified())
+            panel.apply()
+            assertEquals("prod = production, live", settings.state.envFileSuffixes)
+            assertEquals(listOf("prod", "production", "live"), settings.envFileNames().suffixesFor("prod"))
+            panel.reset()
+            assertFalse(panel.isModified())
+
+            // A suffix that isn't a safe file name part is refused, nothing is stored
+            panel.fileSuffixModel.addRow(cz.xprees.secrets.ui.settings.ProjectBindingPanel.FileSuffixRow("dev", "../dev"))
+            val error = runCatching { panel.apply() }.exceptionOrNull()
+            assertTrue(error is com.intellij.openapi.options.ConfigurationException)
+            assertTrue(error!!.message!!.contains("../dev"))
+            assertEquals("prod = production, live", settings.state.envFileSuffixes)
+        } finally {
+            settings.update { envFileSuffixes = null }
+        }
+    }
 }

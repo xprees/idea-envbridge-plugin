@@ -10,7 +10,6 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiFile
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.resolve.EnvReferences
-import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.core.settings.ProjectSecretsSettings
 
 /**
@@ -21,7 +20,7 @@ import cz.xprees.secrets.core.settings.ProjectSecretsSettings
  */
 class MissingSecretInspection : LocalInspectionTool() {
     override fun checkFile(file: PsiFile, manager: InspectionManager, isOnTheFly: Boolean): Array<ProblemDescriptor>? {
-        val snapshot = KeysIndex.getInstance(file.project).current() ?: return null
+        val snapshot = EditorReferences.snapshot(file) ?: return null
         val document = file.viewProvider.document ?: return null
         val problems = mutableListOf<ProblemDescriptor>()
         for (found in EditorReferences.of(file)) {
@@ -29,8 +28,8 @@ class MissingSecretInspection : LocalInspectionTool() {
             val resolved = EditorReferences.resolve(file.project, found, snapshot) ?: continue
             if (!resolved.indexed || resolved.info != null) continue
             // The environment it reads (a Vault full path under an environment layout names one)
-            val environment = resolved.found.reference?.environment ?: snapshot.boundEnvironment
-            if (environment !in snapshot.environments) continue
+            val environment = resolved.found.reference?.environment ?: resolved.snapshot.boundEnvironment
+            if (environment !in resolved.snapshot.environments) continue
             val elsewhere = resolved.coverage.filter { it != environment }
             val message = when {
                 found.kind == EnvReferences.Kind.REFERENCE && elsewhere.isEmpty() ->

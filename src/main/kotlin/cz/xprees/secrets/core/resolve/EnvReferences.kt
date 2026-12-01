@@ -23,7 +23,15 @@ object EnvReferences {
     }
 
     /** A variable name at [start] until [end] (exclusive) in the text. */
-    data class Found(val name: String, val start: Int, val end: Int, val kind: Kind, val reference: SecretReference? = null)
+    data class Found(
+        val name: String,
+        val start: Int,
+        val end: Int,
+        val kind: Kind,
+        val reference: SecretReference? = null,
+        /** A varlock secret function (`infisical()`) standing for [reference]: it follows varlock's environment, not the file name's. */
+        val varlock: Boolean = false,
+    )
 
     private const val NAME = """([A-Za-z_][A-Za-z0-9_.\-]*)"""
 

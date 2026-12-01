@@ -18,7 +18,6 @@ import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.provider.WriteOutcome
 import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.reference.SecretReference
-import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 import cz.xprees.secrets.core.resolve.SecretBindingService
 import cz.xprees.secrets.core.resolve.SecretsService
@@ -88,12 +87,12 @@ class DotEnvBindToSecretIntention : IntentionAction {
 
     override fun isAvailable(project: Project, editor: Editor?, file: PsiFile?): Boolean {
         val line = lineAtCaret(editor, file) ?: return false
-        return line.binding == null && KeysIndex.getInstance(project).current()?.boundKeys?.isNotEmpty() == true
+        return line.binding == null && EditorReferences.snapshot(file!!)?.boundKeys?.isNotEmpty() == true
     }
 
     override fun invoke(project: Project, editor: Editor?, file: PsiFile?) {
         val line = lineAtCaret(editor, file) ?: return
-        val snapshot = KeysIndex.getInstance(project).current() ?: return
+        val snapshot = EditorReferences.snapshot(file!!) ?: return
         val provider = SecretProvider.byId(snapshot.providerId) ?: return
         val binding = SecretBindingService.getInstance(project).bindingOrNull(provider) ?: return
         val projectId = binding.projectId ?: return
@@ -104,7 +103,7 @@ class DotEnvBindToSecretIntention : IntentionAction {
 
             override fun run(indicator: ProgressIndicator) {
                 val everywhere = SecretsService.getInstance()
-                    .secrets(binding.connection, SecretScope(projectId, binding.environment, "/", recursive = true))
+                    .secrets(binding.connection, SecretScope(projectId, snapshot.boundEnvironment, "/", recursive = true))
                     .filter { it.origin != SecretOrigin.IMPORTED }
                     .map { DotEnvLines.KeyChoice(it.key, it.path, it.comment) }
                 // The root as a bare reference reads it (imports included)
@@ -115,7 +114,7 @@ class DotEnvBindToSecretIntention : IntentionAction {
             override fun onSuccess() {
                 if (choices.isEmpty()) return
                 JBPopupFactory.getInstance().createPopupChooserBuilder(choices)
-                    .setTitle(SecretsBundle.message("dotenv.bind.choose.title", line.name, binding.environment, SecretsBundle.message("dotenv.bind.all.folders")))
+                    .setTitle(SecretsBundle.message("dotenv.bind.choose.title", line.name, snapshot.boundEnvironment, SecretsBundle.message("dotenv.bind.all.folders")))
                     .setRenderer(textListCellRenderer { choice ->
                         val comment = choice?.comment?.lines()?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { "  —  $it" }.orEmpty()
                         choice?.let { "${it.key}    ${it.path}$comment" }
@@ -161,19 +160,19 @@ class DotEnvExtractToSecretIntention : IntentionAction {
         val line = lineAtCaret(editor, file) ?: return false
         if (line.binding != null || !isPlaintext(project, line)) return false
         // Read-only (settings): no writes, so no extracting
-        val snapshot = KeysIndex.getInstance(project).current() ?: return false
+        val snapshot = EditorReferences.snapshot(file!!) ?: return false
         return SecretsService.getInstance().writesAllowed(snapshot.providerId)
     }
 
     override fun invoke(project: Project, editor: Editor?, file: PsiFile?) {
         val line = lineAtCaret(editor, file) ?: return
-        val snapshot = KeysIndex.getInstance(project).current() ?: return
+        val snapshot = EditorReferences.snapshot(file!!) ?: return
         val provider = SecretProvider.byId(snapshot.providerId) ?: return
         val binding = SecretBindingService.getInstance(project).bindingOrNull(provider) ?: return
         val projectId = binding.projectId ?: return
         NewSecretDialog(
             project, binding.connection, projectId, snapshot.environments.keys.toList(),
-            environment = binding.environment, path = binding.path, key = line.name, value = line.value,
+            environment = snapshot.boundEnvironment, path = binding.path, key = line.name, value = line.value,
             // The comment above the variable, if any, describes it: prefill it as the secret's comment
             comment = DotEnvLines.commentAbove(editor!!.document.text, line),
         ) { location, outcome ->

@@ -27,14 +27,15 @@ object DotEnvComparison {
         val differing: List<Row> get() = rows.filter { it.differs }
     }
 
-    private val TEMPLATE_WORDS = setOf("example", "sample", "template", "dist", "defaults", "schema")
-
     /** `.env`, `.env.local`, `.env.production`, `app.env`, … (the same files the editor support handles). */
     fun isEnvFile(fileName: String): Boolean = fileName == ".env" || fileName.startsWith(".env.") || fileName.endsWith(".env")
 
-    /** A template committed for others to copy (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `.env.schema`, …). */
+    /**
+     * A file without an environment's own values, marked and listed last: a template ([DotEnvTemplates.isTemplate]: `.env.example`,
+     * `.env.sample`, `.env.template`, `.env.dist`, …) or a defaults file ([DotEnvTemplates.isDefaults]: `.env.schema`, `.env.defaults`).
+     */
     fun isTemplate(fileName: String): Boolean =
-        isEnvFile(fileName) && fileName.lowercase().split('.').any { it in TEMPLATE_WORDS }
+        isEnvFile(fileName) && (DotEnvTemplates.isTemplate(fileName) || DotEnvTemplates.isDefaults(fileName))
 
     /** [fileNames] as columns: `.env` first, then `.env.local`, the other files by name, and templates last. */
     fun order(fileNames: Collection<String>): List<String> = fileNames.distinct().sortedWith(

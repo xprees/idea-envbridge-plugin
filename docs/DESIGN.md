@@ -401,9 +401,10 @@ Kotlin, JavaScript/TypeScript, Python, Go, YAML, Properties, XML, Shell, `.env`,
 - *Move File to Secret Manager…* (`MoveDotEnvToSecretManagerAction`, `MoveDotEnvDialog`, logic in `editor/DotEnvMove`): the
   candidates are the file's plaintext lines as *Extract* sees them (`isPlaintext`; no binding comment, not empty), one per key
   (the last, as a launch reads it), with the value `DotEnv.parse` loads (quotes and escapes resolved). Templates
-  (`DotEnvComparison.isTemplate`: `example`, `sample`, `template`, `dist`, `defaults`, `schema` as a name part) are not offered.
-  The target environment comes from the file name (`DotEnvMove.environmentForFile`, one small function with the built-in aliases,
-  meant to be replaced by a shared alias helper), else the binding's. `plan` compares with the target folder's own secrets
+  (`DotEnvTemplates.isTemplate`) and defaults files (`DotEnvTemplates.isDefaults`: `.env.schema`, `.env.defaults`) are not
+  offered (`DotEnvMove.canMove`). The target environment comes from the file name (`DotEnvMove.environmentForFile`, i.e.
+  `EnvFileNames.environmentFor` with the project's table and the keys index's environments, the same answer the editor and
+  launches get, see *Environment names and file names*), else the binding's. `plan` compares with the target folder's own secrets
   (fresh read, no imports, no subfolders): `CREATE`, `OVERWRITE` (unticked by default: an existing value is only replaced on
   purpose), `SAME` (no write; the line still gets its reference, since the secret already holds that value). `write` goes key by
   key through `SecretsService.createSecret` / `updateSecret`, so the *Read-only* setting and providers that can't write refuse as
@@ -414,6 +415,14 @@ Kotlin, JavaScript/TypeScript, Python, Go, YAML, Properties, XML, Shell, `.env`,
 - *Compare .env Files…* (`CompareEnvFilesAction`, `CompareEnvFilesDialog`, pure model `core/resolve/DotEnvComparison`): keys ×
   the `.env*` files directly in a directory, each cell `REFERENCE` (with the reference text; a binding comment counts),
   `PLAINTEXT`, `EMPTY` or `MISSING`. The model never keeps plaintext values. Editor documents are read, so unsaved changes count.
+  Templates and defaults files (`DotEnvComparison.isTemplate` = `DotEnvTemplates.isTemplate` or `isDefaults`) are listed last and
+  marked.
+- **One definition of template names.** `DotEnvTemplates.SUFFIXES` (`example`, `sample`, `template`, `dist`) is the only list of
+  template words; `DotEnvTemplates.isTemplate`, `EnvFileNames` (a template is never an environment), `DotEnvComparison` and
+  `DotEnvMove` all use it. `DotEnvTemplates.DEFAULTS_SUFFIXES` (`schema`, `defaults`) are **not** templates: launches read them
+  (`.env.schema` as the lowest layer, dotenv-flow's `.env.defaults`), plaintext warnings apply there, but they belong to no
+  environment (`EnvFileNames` reserves the words), aren't moved as an environment's values and are grouped with the templates
+  when comparing.
 
 ## env-spec decorators and layered .env files
 
@@ -537,6 +546,47 @@ Committed files that list the variables an app expects without real values. Pure
   `KeysIndex.Snapshot.reference`); other lines keep the template's placeholder or stay empty. Lines that already hold a reference or
   a binding, and multi-line values, are left alone. A binding comment works with and without the varlock mode.
 - **Security**: none of these writes a secret value: templates only ever get `KEY=`, created `.env` files get references.
+
+### Environment names and file names
+
+`core/envspec/EnvFileNames` (pure; `ProjectSecretsSettings.envFileNames()` gives the project's) maps both ways and is the one place
+other features ask:
+
+- `suffixesFor(environment)`: the environment's own name first, then its other names: the project's table row for it
+  (`ProjectSecretsSettings.state.envFileSuffixes`, one row per line `prod = live, production`, edited as a table in *This
+  Project*, empty by default), else the built-in aliases (`dev`/`development`, `prod`/`production`, `stage`/`staging`,
+  `test`/`testing`, both directions, letter case ignored for the lookup). A row replaces the aliases of its environment only
+  (`dev = dev` turns them off). Suffixes must be plain file name parts (`[A-Za-z0-9_][A-Za-z0-9_-]*` with inner dots), not
+  `local`, `schema`, `defaults` or a template name and not ending in `.local`; the table is validated on *Apply*
+  (`EnvFileNames.problems`, a `ConfigurationException` names each bad row), and `parse` drops invalid entries anyway.
+- `layerNames(env, names)`: every shared file below every `.local` file, the preferred suffix last in each group:
+  `.env.schema` < `.env` < `.env.local` < `.env.development` < `.env.dev` < `.env.development.local` < `.env.dev.local` for `dev`.
+  So a personal `.local` file always beats a committed one, and on a conflict between two names of one environment the exact
+  name wins. (Rejected: alias tier entirely below the exact tier, which would let a committed `.env.dev` beat a personal
+  `.env.development.local`.)
+- `environmentFor(fileName, knownEnvironments)`: `.env.<x>` / `.env.<x>.local` (also `<x>.env` / `<x>.local.env`) belongs to the environment of the bound project
+  whose suffixes contain `<x>` (ignoring case), its own name preferred (`.env.production` is `production` when the project has
+  that environment, else `prod`). No environment part (`.env`, `.env.local`), defaults files (`.env.schema`, `.env.defaults`), templates (`.env.example`,
+  `.env.sample`, `.env.template`, `.env.dist`, also `.env.prod.example`) and suffixes no known environment claims: null, i.e. the
+  previous behaviour (follow the selected environment). Known environments: `KeysIndex.Snapshot.environmentNames`; at launch, when
+  the index isn't loaded, the project listing through `SecretsService` (off the EDT only).
+
+**Environment from the file name.** A reference without an environment that a launch reads from such a file reads that
+environment: `EnvFileReferences.prepare` records `Prepared.variableEnvironments` (variable → environment, for the file the final
+value came from; not for values set on the configuration), and `LaunchSecretResolver.resolve(…, variableEnvironments)` uses it as
+that variable's binding environment (`EnvResolution.resolve(variableDefaults = …)`), so provider defaults (`referenceDefaults`,
+Vault layouts) apply as for any selected environment. It ranks like an explicit `?env=`: above *Run with environment…*,
+`ENVBRIDGE_ENVIRONMENT` and the status bar; a reference naming an environment keeps it. The resolved scopes carry the environment,
+so `Result.environments` and with it the production guard see `prod` values read this way. The run configuration preview does
+the same. In the varlock mode this applies to EnvBridge references among plain values; varlock functions (`infisical()`) keep
+varlock's environment (`@currentEnv`), at launch and in the editor (`EnvReferences.Found.varlock`).
+
+In the editor, `EditorReferences.snapshot(file)` returns `KeysIndex.Snapshot.forEnvironment(env)` for such a file: the bound
+environment becomes the file's (bare references fall back to it, completion lists its root keys, new references are written
+without an environment), folders are unknown there (only root keys of other environments are indexed), and an environment that
+isn't indexed is unknown rather than missing (`isBoundIndexed`). Hints, hover (tooltip and gutter actions read
+`Resolved.target`, the reference with the file's environment filled in), the missing-secret inspection, completion, the plaintext
+inspection and *Bind* / *Extract* use it.
 
 ### Editor
 

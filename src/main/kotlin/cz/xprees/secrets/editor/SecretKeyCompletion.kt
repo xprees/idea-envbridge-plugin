@@ -30,7 +30,7 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
     override fun fillCompletionVariants(parameters: CompletionParameters, result: CompletionResultSet) {
         val editor = parameters.editor
         EnvReferences.referenceCompletion(linePrefix(editor, parameters.offset), EditorReferences.schemes())?.let { (scheme, context) ->
-            val snapshot = KeysIndex.getInstance(parameters.originalFile.project).current() ?: return
+            val snapshot = EditorReferences.snapshot(parameters.originalFile) ?: return
             if (scheme.equals(snapshot.scheme, ignoreCase = true)) {
                 completeReference(context, snapshot, result)
                 // Inside a reference, words of the file aren't names of secrets
@@ -39,7 +39,7 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
             return
         }
         val prefix = EnvReferences.completionPrefix(linePrefix(editor, parameters.offset), EditorReferences.schemes()) ?: return
-        val snapshot = KeysIndex.getInstance(parameters.originalFile.project).current() ?: return
+        val snapshot = EditorReferences.snapshot(parameters.originalFile) ?: return
         val matching = result.withPrefixMatcher(prefix)
         val linePrefix = linePrefix(editor, parameters.offset)
         // Inside a reference: what is typed before the key (environment prefix and folders)
@@ -201,7 +201,7 @@ class SecretKeyAutoPopup : TypedHandlerDelegate() {
             return Result.CONTINUE
         }
         if (EnvReferences.completionPrefix(prefix, EditorReferences.schemes()) == "" &&
-            KeysIndex.getInstance(project).current()?.boundKeys?.isNotEmpty() == true
+            EditorReferences.snapshot(file)?.boundKeys?.isNotEmpty() == true
         ) {
             AutoPopupController.getInstance(project).scheduleAutoPopup(editor)
         }

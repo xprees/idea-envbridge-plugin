@@ -71,7 +71,8 @@ class RunConfigurationPreviewDialog(private val project: Project) : DialogWrappe
         }
         val resolver = LaunchSecretResolver.getInstance(project)
         val configured = EnvPatcher.find(settings.configuration)?.second.orEmpty()
-        val envs = EnvFileReferences.effective(settings.configuration, configured, resolver).first
+        val prepared = EnvFileReferences.prepare(settings.configuration, configured, resolver)
+        val envs = prepared.envs
         val plan = resolver.plan(envs)
         if (!plan.hasSecrets) {
             envs.forEach { (k, v) -> tableModel.addRow(arrayOf(k, v, SecretsBundle.message("preview.source.explicit"))) }
@@ -80,7 +81,7 @@ class RunConfigurationPreviewDialog(private val project: Project) : DialogWrappe
         }
         status.text = SecretsBundle.message("preview.resolving")
         ApplicationManager.getApplication().executeOnPooledThread {
-            val outcome = runCatching { resolver.resolve(plan, fresh = false) }
+            val outcome = runCatching { resolver.resolve(plan, fresh = false, variableEnvironments = prepared.variableEnvironments) }
             ApplicationManager.getApplication().invokeLater({
                 if (settings !== combo.selectedItem) return@invokeLater
                 outcome.onSuccess { result ->

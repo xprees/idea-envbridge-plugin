@@ -4,6 +4,7 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.project.Project
 import cz.xprees.secrets.SecretsBundle
+import cz.xprees.secrets.core.envspec.EnvFileNames
 import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.model.SecretEntry
 import cz.xprees.secrets.core.model.SecretOrigin
@@ -13,11 +14,10 @@ import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.provider.WriteOutcome
 import cz.xprees.secrets.core.resolve.DotEnv
-import cz.xprees.secrets.core.resolve.DotEnvComparison
+import cz.xprees.secrets.core.resolve.DotEnvTemplates
 import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.core.resolve.ProdGuard
 import cz.xprees.secrets.core.resolve.SecretsService
-import org.jetbrains.annotations.VisibleForTesting
 
 /**
  * *Move File to Secret Manager…*: every plaintext value of a `.env` file goes to one folder of one environment of the bound
@@ -54,8 +54,9 @@ object DotEnvMove {
         val refused: String? = null,
     )
 
-    /** Whether [fileName] is a `.env` file that can be moved (templates such as `.env.example` hold no real values). */
-    fun canMove(fileName: String): Boolean = DotEnvLines.isDotEnv(fileName) && !DotEnvComparison.isTemplate(fileName)
+    /** Whether [fileName] is a `.env` file that can be moved: not a template (`.env.example`: no real values) nor a defaults file (`.env.schema`, `.env.defaults`: no environment's values). */
+    fun canMove(fileName: String): Boolean =
+        DotEnvLines.isDotEnv(fileName) && !DotEnvTemplates.isTemplate(fileName) && !DotEnvTemplates.isDefaults(fileName)
 
     /**
      * The plaintext lines of [text] (see [isPlaintext]; lines with a binding comment are not), one per key (the last one, as a
@@ -167,18 +168,11 @@ object DotEnvMove {
     }
 
     /**
-     * The environment a `.env` file is for, from its name (`.env.production` → `prod` when the project has `prod`, and
-     * `production.env` likewise), or null (`.env`, `.env.local`). Exact names win; the built-in aliases are dev↔development,
-     * prod↔production, stage↔staging, test↔testing.
+     * The environment a `.env` file is for, from its name (`.env.production` → `prod` when the project has `prod`, `production.env`
+     * likewise), or null (`.env`, `.env.local`, defaults files, templates): [EnvFileNames.environmentFor] with [names], the project's
+     * table over the built-in aliases (dev↔development, prod↔production, stage↔staging, test↔testing), as the editor and launches
+     * read the same file.
      */
-    @VisibleForTesting
-    internal fun environmentForFile(fileName: String, environments: List<String>): String? {
-        val aliases = listOf("dev" to "development", "prod" to "production", "stage" to "staging", "test" to "testing")
-        val words = fileName.lowercase().split('.').filter { it.isNotEmpty() && it != "env" && it != "local" }
-        for (word in words) {
-            val names = listOf(word) + aliases.mapNotNull { (a, b) -> if (a == word) b else if (b == word) a else null }
-            for (name in names) environments.firstOrNull { it.equals(name, ignoreCase = true) }?.let { return it }
-        }
-        return null
-    }
+    fun environmentForFile(fileName: String, environments: List<String>, names: EnvFileNames = EnvFileNames.DEFAULT): String? =
+        names.environmentFor(fileName, environments)
 }

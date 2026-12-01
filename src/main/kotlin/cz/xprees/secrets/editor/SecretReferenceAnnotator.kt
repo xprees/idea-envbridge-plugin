@@ -31,7 +31,7 @@ class SecretReferenceAnnotator : ExternalAnnotator<SecretReferenceAnnotator.Inpu
     class Input(val file: PsiFile, val snapshot: KeysIndex.Snapshot)
 
     override fun collectInformation(file: PsiFile, editor: Editor, hasErrors: Boolean): Input? {
-        val snapshot = KeysIndex.getInstance(file.project).current() ?: return null
+        val snapshot = EditorReferences.snapshot(file) ?: return null
         return Input(file, snapshot)
     }
 
@@ -52,7 +52,7 @@ class SecretReferenceAnnotator : ExternalAnnotator<SecretReferenceAnnotator.Inpu
                 .range(TextRange(found.start, found.end))
                 .tooltip(tooltip(resolved))
             // One key icon per line is enough
-            if (markedLines.add(line)) builder.gutterIconRenderer(SecretGutter(found.name, found.reference, tooltip(resolved)))
+            if (markedLines.add(line)) builder.gutterIconRenderer(SecretGutter(found.name, resolved.target, tooltip(resolved)))
             builder.create()
         }
     }
