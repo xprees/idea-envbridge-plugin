@@ -38,7 +38,8 @@ import java.util.WeakHashMap
  *
  * It also claims configurations whose env files use env-spec decorators ([EnvFileReferences.usesDecorators]) and applies
  * them ([LaunchChecks]): a required key without a value stops the launch, sensitive values are masked in the console,
- * `@internal` keys are left out of the process and values that don't fit their `@type` are reported (the launch goes on).
+ * `@internal` keys are left out of the process and values that don't fit their `@type` are reported (the launch goes on), as are
+ * keys a `.env` template next to the run's `.env` files lists as required that nothing provides.
  *
  * In the varlock compatibility mode it also claims configurations whose env files hold varlock values
  * ([EnvFileReferences.usesVarlock]) and resolves them ([VarlockLaunch]) after the references; a refused or unsupported function
@@ -108,7 +109,14 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
                 if (outcome.typeWarnings.isNotEmpty()) {
                     SecretsNotifications.launchWarnings(environment.project, profile.name, outcome.typeWarnings, "envspec.launch.type.title")
                 }
-                launch(environment, copyWith(outcome.environment, files.detach), outcome.maskedValues, resolved.summary())
+                // Keys a template (.env.example, …) lists that nothing provides: said out loud, the launch goes on
+                val templateWarnings = outcome.templateWarnings()
+                if (templateWarnings.isNotEmpty()) {
+                    SecretsNotifications.launchWarnings(environment.project, profile.name, templateWarnings, "template.launch.missing.title")
+                }
+                val summary = listOfNotNull(resolved.summary(), templateWarnings.takeIf { it.isNotEmpty() }?.joinToString("; ", "EnvBridge: "))
+                    .joinToString("\n").ifEmpty { null }
+                launch(environment, copyWith(outcome.environment, files.detach), outcome.maskedValues, summary)
             }
 
             override fun onThrowable(error: Throwable) {

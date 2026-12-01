@@ -77,6 +77,13 @@
         <localInspection shortName="InfisicalDotEnvPlaintextSecret" bundle="messages.SecretsBundle" key="inspection.dotenv.display.name"
                          groupKey="inspection.group.name" enabledByDefault="true" level="WEAK WARNING"
                          implementationClass="cz.xprees.secrets.editor.DotEnvPlaintextSecretInspection"/>
+        <!-- .env templates (.env.example, .env.sample, .env.template, .env.dist): unset required keys, keys missing from the template -->
+        <localInspection shortName="EnvBridgeDotEnvTemplateUnsetKey" bundle="messages.SecretsBundle" key="inspection.template.unset.display.name"
+                         groupKey="inspection.group.name" enabledByDefault="true" level="WEAK WARNING"
+                         implementationClass="cz.xprees.secrets.editor.DotEnvTemplateUnsetKeyInspection"/>
+        <localInspection shortName="EnvBridgeDotEnvTemplateOutdated" bundle="messages.SecretsBundle" key="inspection.template.outdated.display.name"
+                         groupKey="inspection.group.name" enabledByDefault="true" level="WEAK WARNING"
+                         implementationClass="cz.xprees.secrets.editor.DotEnvTemplateOutdatedInspection"/>
         <!-- env-spec decorators (# @required, @sensitive, @type=…) in .env files -->
         <localInspection shortName="EnvBridgeEnvSpecDecorators" bundle="messages.SecretsBundle" key="inspection.envspec.display.name"
                          groupKey="inspection.group.name" enabledByDefault="true" level="WARNING"
@@ -148,6 +155,20 @@
         <action id="cz.xprees.secrets.CompareEnvFiles" class="cz.xprees.secrets.ui.actions.CompareEnvFilesAction"
                 text="Compare .env Files…"
                 description="Compare the keys of the .env files of a directory: present, missing, reference or plaintext (values are never shown)">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
+        <!-- .env templates: keep .env.example up to date, create .env from it (never with secret values) -->
+        <action id="cz.xprees.secrets.UpdateDotEnvTemplate" class="cz.xprees.secrets.editor.UpdateDotEnvTemplateAction"
+                text="Update .env.example"
+                description="Add the keys of the .env files and of the bound environment's secrets to .env.example, without values">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action id="cz.xprees.secrets.CreateDotEnvFromTemplate" class="cz.xprees.secrets.editor.CreateDotEnvFromTemplateAction"
+                text="Create .env from Template…"
+                description="Create .env or .env.local from this template, binding keys that are secrets of the bound environment">
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
             <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
         </action>

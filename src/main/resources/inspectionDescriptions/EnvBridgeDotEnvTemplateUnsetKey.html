@@ -1,0 +1,11 @@
+<html>
+<body>
+Reports required keys of a <code>.env</code> template (<code>.env.example</code>, <code>.env.sample</code>, <code>.env.template</code>,
+<code>.env.dist</code>) that nothing provides: no secret of that name in the bound environment of the secret manager and no value
+(or binding comment) in the <code>.env</code> files next to the template.
+<p>
+A key without a value (<code>KEY=</code>) is required; a key with a placeholder value (<code>PORT=3000</code>) is optional.
+<code># @required</code> and <code># @optional</code> above a key decide instead. Nothing is reported while no secret manager is bound.
+</p>
+</body>
+</html>

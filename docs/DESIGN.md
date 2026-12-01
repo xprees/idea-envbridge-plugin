@@ -492,6 +492,52 @@ bar, project file, default); a name that isn't a plain file name part (`../x`) i
 variables of these files (references resolved; the configuration's values still win) and detaches an attached file it expanded.
 From `.env.schema` only static values count (defaults): undefined items and function calls are not passed on.
 
+### .env templates (`.env.example` and friends)
+
+Committed files that list the variables an app expects without real values. Pure rules in `core/resolve/DotEnvTemplates`
+(unit tested in `DotEnvTemplatesTest`), IDE side in `editor/DotEnvTemplateFiles`, `DotEnvTemplateInspections`,
+`DotEnvTemplateActions`.
+
+- **Names** (`DotEnvTemplates.isTemplate`, letter case ignored): `.env.example`, `.env.sample`, `.env.template`, `.env.dist`; the same
+  words before `.env` (`example.env`, `sample.env`, `template.env`, `dist.env`, also `app.example.env`, since `*.env` files are
+  `.env` files to EnvBridge); and `.env.` names whose last part is one of the words (`.env.local.example`). `env.example` (no dot
+  in front) isn't a `.env` file at all, so it isn't a template either. A directory's template (`DotEnvTemplateFiles.template`, the
+  launch check, *Update .env.example*) is the first existing of `.env.example`, `.env.sample`, `.env.template`, `.env.dist`,
+  `example.env`, `sample.env`, `template.env`, `dist.env`; a new one is `.env.example`.
+- **Quiet**: `DotEnvLines.isSecretsFile` (a `.env` file that isn't a template) gates the plaintext-secret inspection, *Bind to
+  Secret*, *Bind to Secret…* and *Extract Value to Secret Manager…*: a template is meant to be committed, so nothing there invites a
+  binding or a secret. Completion, hints, hover and the missing-secret inspection stay (references in a template are harmless).
+- **Never read at launch**: the program's own files are `.env` / `.env.local` and the layers are `layerNames`, which drops an
+  environment named like a template word (an environment `example` adds no `.env.example`). A template attached explicitly to a
+  configuration (*Environment file(s)*) is the configuration's choice and is read like any attached file; EnvBridge never adds one.
+- **Required keys** (`DotEnvTemplates.keys`): a key without a value (`KEY=`, `KEY=""`, or only a binding comment) is required; a
+  key with a placeholder value (`PORT=3000`) is optional, since the app has something to start from. `# @required` / `# @optional`
+  on the key decide instead (env-spec decorators, parsed by `EnvSpecParser`).
+- **Launch check**: `EnvFileReferences.templateKeys` reads the required keys of the templates in the program's dotenv directory and
+  in the directories of the attached files into `Prepared.templateRequired`; `LaunchChecks.apply` reports those that nothing gives a
+  non-empty value: the resolved environment (secrets, local overrides, values on the configuration), the values of the `.env` files
+  read for the launch, the configuration's values, and the IDE's own environment (`System.getenv()`, which the process inherits).
+  Keys `@required` already stops on, and varlock `@init…` credential keys, are left out. The result is a WARNING notification
+  (*Variables listed in a .env template are not set for …*) and a line in the console summary; the launch goes on. Only launches
+  EnvBridge takes over (references, decorators, varlock values) are checked: a template alone doesn't make EnvBridge claim a
+  launch, which would change how every launch of a project with an `.env.example` runs.
+- **Inspections** on templates, WEAK WARNING: *Required key of a .env template that nothing provides*
+  (`DotEnvTemplateUnsetKeyInspection`: a required key that is neither a secret of the bound environment's root nor set, non-empty
+  or bound, in a `.env` file next to the template; silent while no keys snapshot is loaded, and the IDE's environment isn't
+  consulted since it differs per machine) and *Key of a .env file missing from its .env template*
+  (`DotEnvTemplateOutdatedInspection`: only in the directory's template; a commented-out `# KEY=` counts as listed; the fix appends
+  `KEY=`).
+- ***Update .env.example*** (editor and project view menus of `.env` files, *Tools* menu for the project directory):
+  `DotEnvTemplates.merge` appends `KEY=` for each key of the directory's `.env` files (`.env`, `.env.local`, then the others) and of
+  the bound environment's root secrets that the template doesn't mention. Conservative: existing lines, comments, order and
+  placeholder values stay, keys no longer used stay; nothing is ever removed and no value is ever copied.
+- ***Create .env from Template…*** (editor and project view menus of a template): a small dialog picks `.env` or `.env.local`;
+  an existing file is replaced only after a Yes/No confirmation. `DotEnvTemplates.instantiate` copies the template and turns each
+  line whose key is a secret of the bound environment's root into `KEY= # <reference>` (the binding comment of *Bind to Secret*,
+  `KeysIndex.Snapshot.reference`); other lines keep the template's placeholder or stay empty. Lines that already hold a reference or
+  a binding, and multi-line values, are left alone. A binding comment works with and without the varlock mode.
+- **Security**: none of these writes a secret value: templates only ever get `KEY=`, created `.env` files get references.
+
 ### Editor
 
 `EnvSpecInspection` (*env-spec decorators in .env files*, WARNING, text-based, every `.env*` file) shows the parser's
@@ -1851,6 +1897,7 @@ custom addresses get none.
 | A concurrent change to an AWS secret silently overwritten by a read-modify-write | Writes go to a version that isn't current yet and become current only through `UpdateSecretVersionStage` with `RemoveFromVersionId` = the version read; AWS refuses the move if anything else became current meanwhile. |
 | IAM Identity Center tokens leaking | Access and refresh tokens and the client secret live in PasswordSafe only, go only to AWS's OIDC and portal endpoints of the configured region (request bodies, the `x-amz-sso_bearer_token` header), never into URLs, logs or messages; role credentials stay in memory; sign-out logs out on the portal. The device code is phishing-resistant as for Doppler: the IDE shows the code it asked for, only an `https` verification address is opened. |
 | Phishing of a device-code style sign-in (Doppler) | The IDE shows the code it asked for and tells the user to approve only if the browser shows the same one; the polling code never leaves the IDE except to Doppler, in a request body; only an `https` sign-in address is opened. |
+| Secret values copied into a committed `.env.example` | *Update .env.example* and the template fix write `KEY=` only, *Create .env from Template…* writes references (binding comments); no template feature reads a secret's value. Templates get no plaintext-secret warnings or binding intentions, so nothing suggests putting a reference or value there. |
 | Untrusted repository ships run configurations with references | Running a configuration hands the referenced secrets to its code, as running it with any environment would. References are visible in the run configuration, and the IDE's Trusted Projects mode keeps untrusted projects from running anything. |
 
 ## Milestones

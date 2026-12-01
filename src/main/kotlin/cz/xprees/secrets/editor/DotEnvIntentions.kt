@@ -29,9 +29,9 @@ import cz.xprees.secrets.core.varlock.VarlockProvider
 import cz.xprees.secrets.core.varlock.VarlockSecrets
 import cz.xprees.secrets.ui.secrets.NewSecretDialog
 
-/** The `.env` line under the caret, if any. */
+/** The `.env` line under the caret, if any; never in a template (`.env.example`, …), which must stay free of bindings and secrets. */
 private fun lineAtCaret(editor: Editor?, file: PsiFile?): DotEnvLines.Line? {
-    if (editor == null || file == null || !DotEnvLines.isDotEnv(file.name)) return null
+    if (editor == null || file == null || !DotEnvLines.isSecretsFile(file.name)) return null
     val document = editor.document
     val lineNumber = document.getLineNumber(editor.caretModel.offset)
     val range = TextRange(document.getLineStartOffset(lineNumber), document.getLineEndOffset(lineNumber))
