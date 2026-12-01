@@ -11,6 +11,7 @@ import cz.xprees.secrets.core.envspec.EnvSpecParser
 import cz.xprees.secrets.core.envspec.EnvSpecValue
 import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.resolve.DotEnv
+import cz.xprees.secrets.core.resolve.DotEnvTemplates
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 import cz.xprees.secrets.core.resolve.SecretBindingService
 import cz.xprees.secrets.core.settings.ProjectSecretsSettings
@@ -50,6 +51,11 @@ import java.util.concurrent.ConcurrentHashMap
  *   values: function values and `${…}` interpolation go to [Prepared.varlock] and are resolved by [VarlockLaunch]; plain values
  *   are passed as they are. See [prepareVarlock].
  *
+ * - **Templates** (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`, … see [DotEnvTemplates]) are never read for
+ *   values: they aren't among the program's files or the layers. The required keys of the templates next to the run's `.env`
+ *   files go to [Prepared.templateRequired], for the missing-keys warning ([LaunchChecks]). A template attached explicitly to a
+ *   configuration is the configuration's choice and is read like any attached file.
+ *
  * Values set on the configuration win over values from files.
  */
 object EnvFileReferences {
@@ -63,9 +69,14 @@ object EnvFileReferences {
 
     private val SAFE_ENVIRONMENT = Regex("""[A-Za-z0-9_][A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*""")
 
-    /** The layered file names, lowest precedence first; without an environment only the first three. */
+    /**
+     * The layered file names, lowest precedence first; without an environment only the first three. An environment named like a
+     * template word (`example`, `sample`, `template`, `dist`) adds no files: `.env.example` and the like are never read at launch.
+     */
     fun layerNames(environment: String?): List<String> {
-        val env = environment?.takeIf { SAFE_ENVIRONMENT.matches(it) && it != "local" && it != "schema" }
+        val env = environment?.takeIf {
+            SAFE_ENVIRONMENT.matches(it) && it != "local" && it != "schema" && !DotEnvTemplates.isTemplate(".env.$it")
+        }
         return listOfNotNull(SCHEMA_NAME, ".env", ".env.local", env?.let { ".env.$it" }, env?.let { ".env.$it.local" })
     }
 
@@ -167,6 +178,8 @@ object EnvFileReferences {
         val fileValues: Map<String, String>,
         val environment: String?,
         val varlock: VarlockPlan? = null,
+        /** Required keys of the templates next to the run's `.env` files ([templateKeys]): key -> the template's file name. */
+        val templateRequired: Map<String, String> = emptyMap(),
     ) {
         /**
          * Checks the launch's final environment: the files' values overlaid with [resolved] (resolved references and values set
@@ -204,9 +217,10 @@ object EnvFileReferences {
         dotenv.forEach { (name, value) -> if (layered != null || resolver.hasReferences(mapOf(name to value))) result[name] = value }
         if (useFiles) result.putAll(attached)
         val fileValues = LinkedHashMap(dotenv).apply { putAll(attached) }
-        if (result.isEmpty()) return Prepared(configured, false, spec, fileValues, environment)
+        val templates = templateKeys(profile, attachedFiles)
+        if (result.isEmpty()) return Prepared(configured, false, spec, fileValues, environment, templateRequired = templates)
         result.putAll(configured)
-        return Prepared(result, useFiles, spec, fileValues, environment)
+        return Prepared(result, useFiles, spec, fileValues, environment, templateRequired = templates)
     }
 
     /**
@@ -334,7 +348,26 @@ object EnvFileReferences {
         val plan = VarlockPlan(definitions, instances, problems.distinct(), locations, credentialKeys, warnings, environment)
         val specs = if (settings.envSpecDecorators) layers.map { it.spec } else emptyList()
         val spec = EnvSpecLayers.of(specs, environment, EnvSpecLayers.Defaults.VARLOCK, always = settings.envSpecDecorators)
-        return Prepared(envs, files(profile, environment.orEmpty()).isNotEmpty(), spec, fileValues, environment, plan)
+        val attachedFiles = files(profile, environment.orEmpty())
+        return Prepared(envs, attachedFiles.isNotEmpty(), spec, fileValues, environment, plan, templateKeys(profile, attachedFiles))
+    }
+
+    /**
+     * The required keys ([DotEnvTemplates.keys]) of the templates ([DotEnvTemplates.NAMES]) in the directories of the run's `.env`
+     * files: the directory whose files the program reads by itself and those of [attached]. Key -> the template's file name.
+     */
+    fun templateKeys(profile: RunProfile, attached: List<Path>): Map<String, String> {
+        val directories = (listOfNotNull(dotenvDirectory(profile)) + attached.mapNotNull { it.parent }).map { it.normalize() }.distinct()
+        val result = LinkedHashMap<String, String>()
+        for (directory in directories) {
+            for (name in DotEnvTemplates.NAMES) {
+                val file = directory.resolve(name)
+                if (!Files.isRegularFile(file)) continue
+                val text = read(file)?.text ?: continue
+                runCatching { DotEnvTemplates.requiredKeys(text) }.getOrDefault(emptyList()).forEach { result.putIfAbsent(it, name) }
+            }
+        }
+        return result
     }
 
     private class Definition(val expr: VarlockExpr?, val problems: List<VarlockProblem>, val location: VarlockLocation)

@@ -13,6 +13,18 @@
 - **Compare `.env` files.** *Compare .env Files…* (context menu of `.env` files and directories, and next to *Compare
   Environments…* in the Secrets tool window) shows the keys of a directory's `.env*` files side by side: present as a
   reference (shown) or as plaintext (never shown), empty, or missing; templates are included and marked
+- **`.env` templates** (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`, also `example.env` and
+  `.env.local.example`). Templates get no plaintext-secret warnings and no *Bind* / *Extract* intentions, and are never read at
+  launch (an environment named `example` doesn't add `.env.example` to layered files). A launch EnvBridge handles warns about keys
+  the template next to its `.env` files lists without a value (or `# @required`) that nothing sets: no secret, `.env` file, value on
+  the configuration, local override or IDE environment variable (not blocking; keys with a placeholder value are optional).
+  Inspections in the template mark such keys the bound environment and the `.env` files don't provide, and keys of the `.env`
+  files the template doesn't list (quick fix: add `KEY=`). **Update .env.example** (editor menu of `.env` files, *Tools* menu)
+  appends the keys of the `.env` files and of the bound environment's secrets without values, keeping comments, order,
+  placeholders and keys no longer used. **Create .env from Template…** creates `.env` or `.env.local` from a template, binding
+  every key that is a secret of the bound environment (`KEY= # infisical://KEY`) and copying placeholders otherwise; it asks
+  before replacing a file. Secret values are never written to any file
+
 - **AWS: read an older version of a secret.** `aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS` reads the version with
   that staging label, `?versionId=<id>` one version by its ID (not both at once). The default stays `AWSCURRENT`. Such references
   only read: EnvBridge never writes a pinned version, caches it apart from the current one, and editor hints don't report its

@@ -17,6 +17,7 @@ import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.resolve.DotEnv
+import cz.xprees.secrets.core.resolve.DotEnvTemplates
 import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 
@@ -29,7 +30,8 @@ import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 class DotEnvPlaintextSecretInspection : LocalInspectionTool() {
 
     override fun buildVisitor(holder: ProblemsHolder, isOnTheFly: Boolean): PsiElementVisitor {
-        if (!DotEnvLines.isDotEnv(holder.file.name)) return PsiElementVisitor.EMPTY_VISITOR
+        // Templates (.env.example, …) hold no real values and are committed on purpose: nothing to bind there
+        if (!DotEnvLines.isSecretsFile(holder.file.name)) return PsiElementVisitor.EMPTY_VISITOR
         val snapshot = KeysIndex.getInstance(holder.project).current() ?: return PsiElementVisitor.EMPTY_VISITOR
         val keys = snapshot.boundKeys.keys
         if (keys.isEmpty()) return PsiElementVisitor.EMPTY_VISITOR
@@ -85,7 +87,7 @@ class DotEnvBindIntention : IntentionAction {
     }
 
     private fun target(project: Project, editor: Editor?, file: PsiFile?): Pair<DotEnvLines.Line, String>? {
-        if (editor == null || file == null || !DotEnvLines.isDotEnv(file.name)) return null
+        if (editor == null || file == null || !DotEnvLines.isSecretsFile(file.name)) return null
         val snapshot = KeysIndex.getInstance(project).current() ?: return null
         val document = editor.document
         val lineNumber = document.getLineNumber(editor.caretModel.offset)
@@ -116,6 +118,12 @@ object DotEnvLines {
 
     /** `.env`, `.env.local`, `.env.production`, `app.env`, … */
     fun isDotEnv(fileName: String): Boolean = fileName == ".env" || fileName.startsWith(".env.") || fileName.endsWith(".env")
+
+    /** A template (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `example.env`, …; see [DotEnvTemplates.isTemplate]). */
+    fun isTemplate(fileName: String): Boolean = isDotEnv(fileName) && DotEnvTemplates.isTemplate(fileName)
+
+    /** A `.env` file that may hold real values: not a template. Plaintext warnings and Bind / Extract apply only here. */
+    fun isSecretsFile(fileName: String): Boolean = isDotEnv(fileName) && !DotEnvTemplates.isTemplate(fileName)
 
     fun parse(text: String): List<Line> {
         val schemes = SecretProvider.all().map { it.referenceScheme }

@@ -1,0 +1,10 @@
+<html>
+<body>
+Reports keys of the <code>.env</code> files of a directory that its template (<code>.env.example</code>, <code>.env.sample</code>,
+<code>.env.template</code> or <code>.env.dist</code>) doesn't list, so whoever clones the project doesn't miss them. A
+commented-out key (<code># KEY=</code>) counts as listed.
+<p>
+The quick fix appends <code>KEY=</code> to the template, never the value, so the template stays safe to commit.
+</p>
+</body>
+</html>
