@@ -104,6 +104,12 @@ dependencies {
     }
 }
 
+// Version ranges (the IntelliJ test framework is requested as [261, 261.x]) are looked up again after Gradle's default 24 hours,
+// which makes CI ask Maven Central for maven-metadata.xml even with a restored cache; the range is capped, so a week is safe.
+configurations.configureEach {
+    resolutionStrategy.cacheDynamicVersionsFor(7, "days")
+}
+
 kotlin {
     // Java 21 bytecode runs on every supported IDE (2026.1 ships a Java 21 runtime, 2026.2+ run Java 25).
     jvmToolchain(21)
@@ -242,6 +248,16 @@ tasks {
             exclude("**/*IntegrationTest.class")
         }
     }
+}
+
+// `resolveTestDependencies`: downloads what the test and integration-test jobs need (the IntelliJ test framework, JUnit…) without
+// running anything. CI's Build job runs it so the Gradle cache it saves holds them: the Test, Integration tests and Verify jobs only
+// read that cache, and without it every one of them asked Maven Central again (and got 429 Too Many Requests at times).
+tasks.register("resolveTestDependencies") {
+    group = "build setup"
+    description = "Resolves the test classpaths so they end up in the Gradle cache"
+    inputs.files(configurations.named("testCompileClasspath"), configurations.named("testRuntimeClasspath"))
+    doLast { }
 }
 
 // `integrationTest`: the tests against real Vault, OpenBao and Infisical servers. Start them first:
