@@ -89,6 +89,14 @@ interface SecretProvider {
      */
     fun referenceForLiteralName(connection: SecretConnection, reference: SecretReference): SecretReference = reference
 
+    /**
+     * [reference] as the editor's keys index names what it reads (the binding's projects, environments and folders): by default
+     * [reference]. A provider whose references may name an indexed place in another form maps it (Vault with an environment
+     * layout: `vault://secret/myapp/dev/db#f` is project `secret/myapp/{env}`, environment `dev`, folder `/db`, as a launch
+     * reads it), so hover, inlay hints, the missing-secret inspection and completion know it. Must not do I/O.
+     */
+    fun indexedReference(connection: SecretConnection, reference: SecretReference): SecretReference = reference
+
     /** Environment used when neither the binding nor a project file names one. */
     fun defaultEnvironment(connection: SecretConnection): String = "dev"
 

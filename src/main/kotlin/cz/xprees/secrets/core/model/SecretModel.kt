@@ -112,6 +112,12 @@ data class SecretEntry(
      * providers whose values are always text.
      */
     val jsonValue: Boolean = false,
+    /**
+     * Other names of [path] and of its parent folders, each alias path -> the path it names (1Password: `/<item ID>` ->
+     * `/<item title>`, a section by its ID), for the editor's keys index, which then matches references written either way.
+     * Empty for most providers.
+     */
+    val pathAliases: Map<String, String> = emptyMap(),
 )
 
 /**

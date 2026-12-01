@@ -287,6 +287,7 @@ class OnePasswordClient(private val connection: SecretConnection) : SecretsClien
             .map { (field, section) ->
                 val path = "/" + itemSegment + (section?.let { "/" + sectionSegment(it) }.orEmpty())
                 SecretEntry(
+                    pathAliases = pathAliases(item, itemSegment, section),
                     key = field.label.ifBlank { field.id },
                     value = SecretValue(field.value),
                     comment = notes,
@@ -296,6 +297,24 @@ class OnePasswordClient(private val connection: SecretConnection) : SecretsClien
                     metadata = metadata,
                 ) to section
             }
+    }
+
+    /**
+     * The other names references may give the item and the field's section (no extra request: the item read has its ID):
+     * `/<item ID>` for an item listed by its title, and a section listed by its label by its ID, for the editor's keys index.
+     */
+    private fun pathAliases(item: OpItem, itemSegment: String, section: OpSection?): Map<String, String> {
+        val items = listOf(itemSegment) + listOfNotNull(item.id.takeIf { it.isNotBlank() && it != itemSegment })
+        val aliases = LinkedHashMap<String, String>()
+        items.drop(1).forEach { aliases["/$it"] = "/$itemSegment" }
+        if (section != null) {
+            val listed = sectionSegment(section)
+            val sections = listOf(listed) + listOfNotNull(section.id.takeIf { it.isNotBlank() && it != listed })
+            for (i in items) for (s in sections) {
+                if (i != itemSegment || s != listed) aliases["/$i/$s"] = "/$itemSegment/$listed"
+            }
+        }
+        return aliases
     }
 
     /** An item's tags as the tool window shows them (read-only), or null when it has none. */

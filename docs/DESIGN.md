@@ -374,8 +374,18 @@ Kotlin, JavaScript/TypeScript, Python, Go, YAML, Properties, XML, Shell, `.env`,
   (`KeysIndex.Snapshot.namesProject`); with `SecretProvider.namesIgnoreCase` (1Password, as `OnePasswordConnect.pick` resolves
   names: exactly, then ignoring case when unique) the vault name and the item / section folder in any letter case; with
   `SecretProvider.keysInSubfolders` (1Password) a field referenced without its section is found in the item's sections, top-level
-  fields first. Keys (field labels) always match exactly. An item named by its ID while the index names it by its title is not
-  matched (the index doesn't keep item IDs): it is "unknown" (no hint, no warning), not missing.
+  fields first. Keys (field labels) always match exactly. Other names of an indexed folder come with its listing
+  (`SecretEntry.pathAliases` -> `KeysIndex.Snapshot.folderAliases`, no extra request): 1Password lists `/<item ID>` for an item
+  listed by its title and a section's ID for one listed by its label, so `op://<vault>/<item ID>/<field>` is matched like
+  `op://<vault>/<item title>/<field>` (hover, inlays, the inspection, completion). IDs match exactly, before letter case is
+  ignored; an alias that would name two folders is dropped.
+- References in another form of an indexed place (`SecretProvider.indexedReference`, applied by
+  `KeysIndex.Snapshot.indexed`): with a Vault environment layout a full reference whose path follows the layout, in the
+  connection's namespace, is matched as the layout project, environment and folder it names, as a launch reads it
+  (`vault://secret/myapp/dev/db#password` -> `secret/myapp/{env}`, `dev`, `/db`). Hints then name that environment and folder.
+  The selected environment's folders and the root of every other indexed environment are known; another environment's
+  folders, another project, another namespace or a path outside the layout stay "unknown" (no hint, no warning), not missing.
+  Completion offers the full form's path segments down to those folders, and their keys after `#`.
 - References with spaces (1Password labels such as `op://Private/Stripe/api key`) are found where their extent is unambiguous:
   the whole of a quoted string (`"…"`, `'…'`, `` `…` ``), or the whole value of a `KEY=` line (also `export KEY=`) up to a
   ` # comment`. Elsewhere, unquoted, a space still ends a reference, so following text is never swallowed. Such a match is used
@@ -938,9 +948,13 @@ dashboard link opens the physical path.
 layout project (`vault://secret/myapp/prod/db#f` is in `secret/myapp/{env}`), so it is accepted while that project is bound;
 a full path elsewhere, or a short reference with another `?project=`, is refused as before.
 
-**Known limits.** Editor hints (completion, hover, the missing-secret inspection) know short
-references; full references under a layout are "unknown" there (no hint, no warning) and still resolve at launch. *More
-namespaces* aren't listed with a layout (use one connection per namespace).
+**Editor hints** (completion, hover, inlays, the missing-secret inspection) know short references and, through
+`SecretProvider.indexedReference`, full references whose path follows the layout in the connection's namespace: they are
+matched as the layout project, environment and folder (`vault://secret/myapp/dev/db#password` is `/db` of `dev`), the same
+mapping as `referencedProject` and a launch. The selected environment's folders and every indexed environment's root are known;
+another environment's folders and full paths outside the bound project are "unknown" (no hint, no warning), not missing.
+
+**Known limits.** *More namespaces* aren't listed with a layout (use one connection per namespace).
 
 ### Tests
 
@@ -963,7 +977,9 @@ of both forms, malformed references and `build()` per scope; `VaultPlatformTest`
 `{env}/{project}` and `{env}` on KV v1 and v2 (requests counted), reads in the connection's namespace, launches resolving short
 references per selected environment, `ENVBRIDGE_ENVIRONMENT` and *Run with environment…* while full references stay put,
 *Only use the bound project*, writes and moves into environment paths, new environments, and renames and moves updating short
-and full references; `MovedReferencesTest` the `alsoNamed` pairs. Integration tests (`setup.sh` seeds
+and full references; `MovedReferencesTest` the `alsoNamed` pairs. `ReferenceEditorPlatformTest` covers full references under a layout in the
+editor: matched in the selected environment's folders and another environment's root, unknown elsewhere (another environment's
+folder, project or namespace), the inspection, and completion of the full form. Integration tests (`setup.sh` seeds
 `secret/envbridge-layout/{dev,prod}/…` and the same in KV v1 `legacy`) list, read, write and launch against Vault and OpenBao.
 
 ### Known limits (keys index)
@@ -1209,7 +1225,8 @@ belongs to no signed-in account, and its address is not 1Password's web app).
   connection: one `op item get` for the bound item, or, bound to a vault's root, `op item list` plus one `op item get` per
   changed item. When the app's authorization of the CLI has expired, the app may ask to approve at that moment. Signing out stops it.
 - The keys index reads only the bound item: completion and hover don't know other items' fields (they still resolve at launch).
-  An item referenced by its ID while the index lists it by its title isn't matched in the editor (unknown, not missing).
+  An item referenced by its ID is matched like by its title (the item read has its ID). The reverse, bound to `/<item ID>`
+  while a reference names the title, isn't (a single item read can't tell whether its title is unique): unknown, not missing.
 - That `op item list --format json` reports `version` and `updated_at` per item is taken from 1Password's `op-js` type
   definitions (`Item`, `version?: number`, `updated_at: string`, the type it gives `item list`), and Connect's `version` /
   `updatedAt` from `connect-sdk-go` (`onepassword.Item`, which its `GetItems` decodes the list into); not verified against a live

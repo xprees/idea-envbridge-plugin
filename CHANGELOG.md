@@ -149,6 +149,13 @@
 
 ### Fixed
 
+- 1Password: hover, inlay hints, the missing-secret inspection and completion didn't know `op://<vault>/<item ID>/<field>`
+  while the keys index listed the item by its title (they treated it as unknown): an item is now matched by its ID too (and a
+  section by its ID), with no extra requests, since the item listing already has the IDs
+- Vault with an environment layout: full references such as `vault://secret/myapp/dev/db#password` got no hint and no warning
+  in the editor although launches resolved them: hover, inlay hints and the missing-secret inspection now match them in the
+  environment and folder they name (the selected environment, or the root of another one the index knows), and completion
+  offers the full form's path segments and keys. Full paths elsewhere stay unknown, not missing
 - Secrets tool window: the tooltip of a secret or folder whose details are read on demand stayed on "Loading details…" until
   the mouse moved; it now shows the details as soon as they arrive while the mouse is still over that row
 - Completion inside `op://` and `vault://` references never offered anything: `op://` now completes the vault, then the item,

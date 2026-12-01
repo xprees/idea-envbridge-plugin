@@ -36,6 +36,10 @@ object EditorReferences {
 
     /** What the editor knows about [found]: the key's info in the bound environment and the environments that define it. */
     data class Resolved(
+        /**
+         * What was found, its reference as the index names its target ([KeysIndex.Snapshot.indexed]: a Vault full path under an
+         * environment layout as the layout's environment and folder), so hints name the environment and folder it reads.
+         */
         val found: EnvReferences.Found,
         val snapshot: KeysIndex.Snapshot,
         val info: KeysIndex.KeyInfo?,
@@ -44,10 +48,11 @@ object EditorReferences {
         val indexed: Boolean,
     )
 
-    fun resolve(project: Project, found: EnvReferences.Found, snapshot: KeysIndex.Snapshot? = KeysIndex.getInstance(project).current()): Resolved? {
+    fun resolve(project: Project, written: EnvReferences.Found, snapshot: KeysIndex.Snapshot? = KeysIndex.getInstance(project).current()): Resolved? {
         snapshot ?: return null
+        if (written.reference != null && !written.reference.scheme.equals(snapshot.scheme, ignoreCase = true)) return null
+        val found = written.reference?.let(snapshot::indexed)?.takeIf { it != written.reference }?.let { written.copy(reference = it) } ?: written
         val reference = found.reference
-        if (reference != null && !reference.scheme.equals(snapshot.scheme, ignoreCase = true)) return null
         // The bound project by its ID, or by its name (1Password references usually name the vault)
         val boundProject = reference?.projectId == null || snapshot.namesProject(reference.projectId)
         // A folder of the bound environment (`?path=`): known from the folder index

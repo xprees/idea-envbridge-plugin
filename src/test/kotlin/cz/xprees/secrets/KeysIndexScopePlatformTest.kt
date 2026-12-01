@@ -249,6 +249,8 @@ class KeysIndexScopePlatformTest : BasePlatformTestCase() {
         val (bound, snapshot) = periodicRefresh(itemRequests) { it }
         assertThat(bound).isEqualTo(2)
         assertThat(snapshot.folders.keys).containsExactlyInAnyOrder("/Stripe", "/Stripe/Webhooks")
+        // the item's ID, for references naming it so, comes with the item read (no request of its own)
+        assertThat(snapshot.folderAliases).containsEntry("/$STRIPE", "/Stripe").containsEntry("/$STRIPE/Webhooks", "/Stripe/Webhooks")
     }
 
     fun `test a write through this IDE makes the next whole-vault listing read the item again`() {
