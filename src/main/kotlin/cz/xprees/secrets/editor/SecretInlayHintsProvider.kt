@@ -29,11 +29,13 @@ class SecretInlayHintsProvider : InlayHintsProvider {
             override fun collectHintsForFile(file: PsiFile, sink: InlayTreeSink) {
                 // In .env files a reference (or binding comment) stands for a value, so it gets the shadow value too
                 val dotEnv = DotEnvLines.isDotEnv(file.name)
-                for (found in EditorReferences.of(file)) {
+                for (written in EditorReferences.of(file)) {
                     // Elsewhere references show their own target already; hint the code that reads variables
-                    if (found.kind == EnvReferences.Kind.REFERENCE && !dotEnv) continue
-                    val resolved = EditorReferences.resolve(file.project, found, snapshot) ?: continue
+                    if (written.kind == EnvReferences.Kind.REFERENCE && !dotEnv) continue
+                    val resolved = EditorReferences.resolve(file.project, written, snapshot) ?: continue
                     if (resolved.info == null) continue
+                    // As the index names its target (a Vault full path under an environment layout: its environment and folder)
+                    val found = resolved.found
                     // Environment, and the folder when it isn't the root, so same-named keys of two folders can't be mixed up
                     val folder = found.reference?.path?.let(cz.xprees.secrets.core.model.SecretScope::normalizePath) ?: "/"
                     val environment = (found.reference?.environment ?: snapshot.boundEnvironment) + if (folder == "/") "" else ":$folder"

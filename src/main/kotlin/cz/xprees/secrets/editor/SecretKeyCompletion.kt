@@ -15,6 +15,7 @@ import com.intellij.psi.PsiFile
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.SecretsIcons
 import cz.xprees.secrets.core.model.SecretOrigin
+import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.reference.ReferenceCompletion
 import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.resolve.EnvReferences
@@ -96,10 +97,15 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
                 )
             }
             is ReferenceCompletion.Folder -> {
-                if (context.project != null && !snapshot.namesProject(context.project)) return
-                val parent = snapshot.canonicalFolder(context.parent)
+                val folders = if (context.project != null && !snapshot.namesProject(context.project)) {
+                    // Another form of the bound project's paths (Vault with an environment layout: the full path), else nothing
+                    fullPaths(snapshot, context.project).ifEmpty { return }
+                } else {
+                    snapshot.folders.keys
+                }
+                val parent = if (folders === snapshot.folders.keys) snapshot.canonicalFolder(context.parent) else SecretScope.normalizePath(context.parent)
                 val below = if (parent == "/") "/" else "$parent/"
-                snapshot.folders.keys.filter { it.startsWith(below) && it.length > below.length }
+                folders.filter { it.startsWith(below) && it.length > below.length }
                     .map { it.substring(below.length).substringBefore('/') }
                     .distinct()
                     .forEach { segment ->
@@ -112,8 +118,20 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
                     }
             }
             is ReferenceCompletion.Key -> {
-                if (context.project != null && !snapshot.namesProject(context.project)) return
-                val keys = context.folder?.let(snapshot::keysOf) ?: snapshot.boundKeys
+                var environment = snapshot.boundEnvironment
+                val keys = if (context.project != null && !snapshot.namesProject(context.project)) {
+                    // A full path into the bound project (Vault with an environment layout), as the index names it
+                    val indexed = snapshot.indexed(SecretReference(snapshot.scheme, null, path = context.folder, projectId = context.project))
+                    if (indexed.projectId == null || !snapshot.namesProject(indexed.projectId) || indexed.connectionId != null) return
+                    environment = indexed.environment ?: snapshot.boundEnvironment
+                    when {
+                        environment == snapshot.boundEnvironment -> indexed.path?.let(snapshot::keysOf) ?: snapshot.boundKeys
+                        indexed.path == null -> snapshot.environments[environment] ?: return
+                        else -> return
+                    }
+                } else {
+                    context.folder?.let(snapshot::keysOf) ?: snapshot.boundKeys
+                }
                 for (info in keys.values) {
                     matching.addElement(
                         LookupElementBuilder.create(grammar.formatSegment(info.key))
@@ -121,10 +139,25 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
                             .withPresentableText(info.key)
                             .withIcon(SecretsIcons.PROVIDER)
                             .withTailText("  ${info.path}" + (info.comment.lines().firstOrNull()?.takeIf { it.isNotBlank() }?.let { "  $it" } ?: ""), true)
-                            .withTypeText(SecretsBundle.message("completion.type", snapshot.boundEnvironment), true),
+                            .withTypeText(SecretsBundle.message("completion.type", environment), true),
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * The folders the index knows (the bound environment's, and the root of every other indexed environment) as full paths of
+     * [project] when references may also name the bound project that way (Vault with an environment layout:
+     * `secret/myapp/{env}`'s `/db` in `dev` is `/myapp/dev/db` of mount `secret`), else none.
+     */
+    private fun fullPaths(snapshot: KeysIndex.Snapshot, project: String): Set<String> {
+        val grammar = SecretReference.grammarFor(snapshot.scheme)
+        val scopes = (snapshot.folders.keys + "/").map { SecretScope(snapshot.projectId, snapshot.boundEnvironment, it) } +
+            snapshot.environments.keys.filter { it != snapshot.boundEnvironment }.map { SecretScope(snapshot.projectId, it, "/") }
+        return scopes.mapNotNullTo(LinkedHashSet()) { scope ->
+            val full = runCatching { grammar.build(snapshot.scheme, scope, null, null) }.getOrNull() ?: return@mapNotNullTo null
+            full.path?.takeIf { full.projectId == project && full.projectId != snapshot.projectId && full.connectionId == null }?.let(SecretScope::normalizePath)
         }
     }
 

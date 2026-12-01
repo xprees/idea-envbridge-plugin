@@ -65,6 +65,20 @@ class VaultProvider : SecretProvider {
         return layout.locate(projectId, reference.path ?: "/")?.first?.id ?: projectId
     }
 
+    /**
+     * With an environment layout, a full reference whose path follows it (in the connection's namespace, as [referencedProject]
+     * and a launch read it) as the layout project, environment and folder it names: `vault://secret/myapp/dev/db#f` ->
+     * project `secret/myapp/{env}`, `?env=dev`, folder `/db`. So the editor's keys index matches it like the short form.
+     */
+    override fun indexedReference(connection: SecretConnection, reference: SecretReference): SecretReference {
+        val mount = reference.projectId ?: return reference
+        if (VaultGrammar.isShort(reference)) return reference
+        if (reference.environment != null && reference.environment != loginNamespace(connection)) return reference
+        val layout = runCatching { VaultEnvironmentLayout.of(connection) }.getOrNull() ?: return reference
+        val (project, environment, folder) = layout.locate(mount, reference.path ?: "/") ?: return reference
+        return reference.copy(projectId = project.id, environment = environment, path = folder.takeIf { it != "/" })
+    }
+
     /** A layout scope as full references name it: mount, the connection's namespace and the full path. */
     override fun equivalentScope(connection: SecretConnection, scope: SecretScope): SecretScope? {
         val layout = VaultLayoutProject.parse(scope.projectId) ?: return null

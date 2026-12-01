@@ -7,11 +7,13 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import cz.xprees.secrets.core.model.ProviderEnvironment
+import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.model.SecretEntry
 import cz.xprees.secrets.core.model.SecretOrigin
 import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.provider.SecretProviderException
+import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.settings.ProjectSecretsSettings
 import cz.xprees.secrets.core.settings.SecretsAppSettings
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,6 +62,13 @@ class KeysIndex(private val project: Project) : Disposable {
         val keysInSubfolders: Boolean = false,
         /** Every listed project as references write it, for completing one (the bound one first). */
         val projectNames: List<String> = emptyList(),
+        /**
+         * Other names of indexed folders and their parents, alias -> the folder as [folders] names it ([SecretEntry.pathAliases];
+         * 1Password: an item by its ID while it is listed by its title). Matched exactly, before letter case is ignored.
+         */
+        val folderAliases: Map<String, String> = emptyMap(),
+        /** The bound connection, for [indexed]. */
+        val connection: SecretConnection? = null,
     ) {
         /** Whether a reference naming the project [written] reads the bound one: its ID, or its name where unambiguous. */
         fun namesProject(written: String): Boolean =
@@ -70,9 +79,25 @@ class KeysIndex(private val project: Project) : Disposable {
          * case (`/stripe` for `/Stripe`).
          */
         fun canonicalFolder(path: String): String {
-            val normalized = SecretScope.normalizePath(path)
-            if (!namesIgnoreCase || normalized in folders) return normalized
+            var normalized = SecretScope.normalizePath(path)
+            if (normalized in folders) return normalized
+            // Another name of the folder or of a parent (1Password: the item's ID): the longest alias that matches
+            folderAliases.keys.filter { normalized == it || normalized.startsWith("$it/") }.maxByOrNull { it.length }?.let { alias ->
+                normalized = SecretScope.normalizePath(folderAliases.getValue(alias) + normalized.substring(alias.length))
+                if (normalized in folders) return normalized
+            }
+            if (!namesIgnoreCase) return normalized
             return folders.keys.singleOrNull { it.equals(normalized, ignoreCase = true) } ?: normalized
+        }
+
+        /**
+         * [reference] as this index names what it reads ([SecretProvider.indexedReference]; Vault with an environment layout: a
+         * full path into a layout project as that project, environment and folder), else [reference] itself.
+         */
+        fun indexed(reference: SecretReference): SecretReference {
+            val connection = connection ?: return reference
+            val provider = SecretProvider.byId(providerId) ?: return reference
+            return runCatching { provider.indexedReference(connection, reference) }.getOrDefault(reference)
         }
 
         /** The keys a reference to [folder] can read, in order: the folder's own, then (with [keysInSubfolders]) its subfolders'. */
@@ -97,8 +122,8 @@ class KeysIndex(private val project: Project) : Disposable {
          * short as the provider's grammar allows.
          */
         fun reference(key: String?, path: String = "/", environment: String? = null): String =
-            cz.xprees.secrets.core.reference.SecretReference.grammarFor(scheme)
-                .build(scheme, SecretScope(projectId, environment ?: boundEnvironment, path), key, cz.xprees.secrets.core.reference.SecretReference.Defaults(projectId, boundEnvironment))
+            SecretReference.grammarFor(scheme)
+                .build(scheme, SecretScope(projectId, environment ?: boundEnvironment, path), key, SecretReference.Defaults(projectId, boundEnvironment))
                 .format()
 
         /** The folders of the bound environment that define [key]. */
@@ -193,12 +218,17 @@ class KeysIndex(private val project: Project) : Disposable {
             keys[environment] = secrets.associate { it.key to info(it) }
         }
         // The indexed folders of the bound environment, so completion and the editor can tell same-named keys of different folders apart
-        val folders = plan.folders?.let { scope ->
+        val folderEntries = plan.folders?.let { scope ->
             runCatching { service.secrets(binding.connection, scope, maxAgeMs = maxAge) }.getOrNull().orEmpty()
                 .filter { it.origin != SecretOrigin.IMPORTED }
-                .groupBy { it.path }
-                .mapValues { (_, secrets) -> secrets.associate { it.key to info(it) } }
         }.orEmpty()
+        val folders = folderEntries.groupBy { it.path }.mapValues { (_, secrets) -> secrets.associate { it.key to info(it) } }
+        // Other names of those folders (1Password: items by ID), unless one names two folders
+        val folderAliases = folderEntries.flatMap { entry -> entry.pathAliases.entries.map { (alias, target) -> SecretScope.normalizePath(alias) to SecretScope.normalizePath(target) } }
+            .groupBy({ it.first }, { it.second })
+            .filterValues { it.distinct().size == 1 }
+            .mapValues { it.value.first() }
+            .filterKeys { it !in folders }
         // Root not read on its own: its keys are what the folder listing found there (none when it starts below the root)
         if (binding.environment !in keys && binding.environment !in plan.environments && plan.folders?.environment == binding.environment) {
             keys[binding.environment] = folders["/"].orEmpty()
@@ -220,6 +250,8 @@ class KeysIndex(private val project: Project) : Disposable {
             namesIgnoreCase = ignoreCase,
             keysInSubfolders = provider.keysInSubfolders,
             projectNames = projectNames,
+            folderAliases = folderAliases,
+            connection = binding.connection,
         )
     }
 

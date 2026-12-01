@@ -28,7 +28,8 @@ class MissingSecretInspection : LocalInspectionTool() {
             if (found.end > document.textLength) continue
             val resolved = EditorReferences.resolve(file.project, found, snapshot) ?: continue
             if (!resolved.indexed || resolved.info != null) continue
-            val environment = found.reference?.environment ?: snapshot.boundEnvironment
+            // The environment it reads (a Vault full path under an environment layout names one)
+            val environment = resolved.found.reference?.environment ?: snapshot.boundEnvironment
             if (environment !in snapshot.environments) continue
             val elsewhere = resolved.coverage.filter { it != environment }
             val message = when {

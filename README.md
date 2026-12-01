@@ -306,6 +306,9 @@ PROD_DB=vault://./db#password?env=prod       always prod
 DB_PASSWORD=vault://secret/myapp/dev/db#password   a full path still means exactly that secret
 ```
 
+Editor hints (hover, inlay hints, the missing-secret inspection, completion) know both forms: a full path that follows the layout
+is shown as the environment and folder it reads.
+
 `./` (or nothing before `#`) means "in the bound project and the selected environment", so `ENVBRIDGE_ENVIRONMENT` and
 *Run with environment…* switch these references too, and *Copy Reference* writes them for the bound project. *New Environment…*
 writes nothing to Vault: the environment shows until you add its first secret, which creates its path. Renames and moves update
