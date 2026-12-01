@@ -24,10 +24,11 @@ class SecretsTerminalCustomizer : ShellExecOptionsCustomizer {
         }
         val state = ProjectSecretsSettings.getInstance(project).state
         if (!state.terminalEnabled) return
-        val references = parse(state.terminalReferences.orEmpty())
-        if (references.isEmpty()) return
         val resolver = LaunchSecretResolver.getInstance(project)
         try {
+            // The configured references, else every secret of the bound environment for the bound provider
+            val references = parse(TerminalSecrets.references(project))
+            if (references.isEmpty()) return
             // Never block the UI thread on the network: there, only cached values can be used
             val onEdt = ApplicationManager.getApplication().isDispatchThread
             val result = resolver.resolve(resolver.plan(references), fresh = !onEdt)

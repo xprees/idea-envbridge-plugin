@@ -78,6 +78,57 @@ class SettingsLayoutTest : BasePlatformTestCase() {
         assertThat(cutOff).isEmpty()
     }
 
+    /**
+     * Options all of a provider's sign-in methods share (Vault's environment layout, AWS's region, 1Password's "Only items
+     * tagged") keep what was typed when the method is switched; method-specific ones (Vault's auth mount, Infisical's client ID)
+     * don't carry over. For every provider and every pair of methods.
+     */
+    fun `test shared options survive a sign-in method switch`() {
+        val lost = mutableListOf<String>()
+        val carried = mutableListOf<String>()
+        var sharedSeen = 0
+        for (provider in SecretProvider.all()) for (from in provider.authMethods) for (to in provider.authMethods) {
+            if (from.id == to.id) continue
+            val baseUrl = provider.instancePresets.firstOrNull()?.second ?: "https://example.com"
+            val dialog = ConnectionDialog(project, SecretConnection("c1", provider.id, provider.displayName, baseUrl, from.id, emptyMap()))
+            try {
+                ConnectionDialog::class.java.getDeclaredMethod("createCenterPanel").apply { isAccessible = true }.invoke(dialog)
+                @Suppress("UNCHECKED_CAST")
+                val fields = ConnectionDialog::class.java.getDeclaredField("optionFields").apply { isAccessible = true }.get(dialog) as Map<String, Map<String, JBTextField>>
+                val combo = ConnectionDialog::class.java.getDeclaredField("methodCombo").apply { isAccessible = true }.get(dialog) as javax.swing.JComboBox<*>
+                for (option in from.options) fields.getValue(from.id).getValue(option.key).text = "typed-${option.key}"
+                combo.selectedItem = to
+                for (option in to.options) {
+                    val text = fields.getValue(to.id).getValue(option.key).text
+                    val shared = from.options.any { it === option }
+                    if (shared) sharedSeen++
+                    if (shared && text != "typed-${option.key}") lost += "${provider.id}: ${from.id} -> ${to.id}: ${option.key}"
+                    if (!shared && text.isNotEmpty()) carried += "${provider.id}: ${from.id} -> ${to.id}: ${option.key}"
+                }
+            } finally {
+                Disposer.dispose(dialog.disposable)
+            }
+        }
+        assertThat(sharedSeen).isGreaterThan(0)
+        assertThat(lost).isEmpty()
+        assertThat(carried).isEmpty()
+    }
+
+    /** The password-storage hint keeps the "&" of "Appearance & Behavior" (bundle messages turn a bare "&" into a mnemonic). */
+    fun `test connection dialog storage hint keeps the ampersand`() {
+        val dialog = ConnectionDialog(project, SecretConnection("c1", "vault", "Vault", "https://vault.example", "token", emptyMap()))
+        try {
+            val panel = ConnectionDialog::class.java.getDeclaredMethod("createCenterPanel").apply { isAccessible = true }.invoke(dialog) as Container
+            val texts = UIUtil.uiTraverser(panel).filter(javax.swing.text.JTextComponent::class.java)
+                .map { it.document.getText(0, it.document.length) }.toList()
+            val storage = texts.single { "Passwords" in it }
+            // A bare "&" in a bundle message becomes a mnemonic marker (U+001B); "\\&" in the .properties file keeps it
+            assertThat(storage).contains("Appearance & Behavior")
+        } finally {
+            Disposer.dispose(dialog.disposable)
+        }
+    }
+
     /** varlock mode implies layered .env files: shown checked and disabled, while the user's own stored choice is kept. */
     fun `test varlock mode shows layered files as implied`() {
         val app = SecretsAppSettings.getInstance().state

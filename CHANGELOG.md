@@ -177,6 +177,23 @@
 
 ### Fixed
 
+- Connection dialog: the password-storage hint read "Settings › Appearance Behavior": the bundle turned the `&` into a mnemonic
+  marker, which was dropped; it now reads "Appearance & Behavior"
+- Connection dialog: switching the sign-in method (e.g. Vault OIDC → Token) cleared options every method shares (Vault's
+  namespace, namespaces, mounts and *Environment layout*; AWS's region, name prefix and name layout; 1Password's 1Password CLI
+  path and *Only items tagged*). They now keep what was typed; method-specific options (an auth mount, a client ID) still start
+  empty
+- *New Terminal Tab with Secrets* (and terminal tabs with secrets turned on) with a Vault, AWS, Doppler or 1Password binding
+  failed with "No Infisical project is bound…", because the default terminal reference was `infisical://*`. Without terminal
+  references of its own, a tab now gets every secret of the bound environment written for the bound secret manager
+  (`vault://#*`, `aws-sm://#*`, `doppler://*`, the bound 1Password item), shown as the empty text of the setting; references you
+  configured are kept as they are
+- Run Configuration Preview and launches: the example reference and the "no project is bound" error mentioned
+  `infisical://DB_PASSWORD` and `infisical init` whatever was bound. The example is now written for the bound secret manager
+  (`DB_PASSWORD=vault://#DB_PASSWORD`), and the error suggests a project file only where the secret manager has one
+- Console masking: when a secret's value equalled an environment name (`APP_MODE=prod`) or `localhost`, EnvBridge's own launch
+  summary showed `[••••••:/db]` instead of `[prod:/db]`. The summary names no values and is no longer masked; program output is
+  masked as before
 - 1Password: hover, inlay hints, the missing-secret inspection and completion didn't know `op://<vault>/<item ID>/<field>`
   while the keys index listed the item by its title (they treated it as unknown): an item is now matched by its ID too (and a
   section by its ID), with no extra requests, since the item listing already has the IDs

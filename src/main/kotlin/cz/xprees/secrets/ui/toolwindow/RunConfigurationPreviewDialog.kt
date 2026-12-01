@@ -18,6 +18,7 @@ import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.model.SecretValue
 import cz.xprees.secrets.core.resolve.EnvResolution
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
+import cz.xprees.secrets.core.resolve.SecretBindingService
 import cz.xprees.secrets.run.EnvFileReferences
 import cz.xprees.secrets.run.EnvPatcher
 import javax.swing.JComponent
@@ -74,7 +75,7 @@ class RunConfigurationPreviewDialog(private val project: Project) : DialogWrappe
         val plan = resolver.plan(envs)
         if (!plan.hasSecrets) {
             envs.forEach { (k, v) -> tableModel.addRow(arrayOf(k, v, SecretsBundle.message("preview.source.explicit"))) }
-            status.text = SecretsBundle.message("preview.no.references")
+            status.text = noReferencesText(project)
             return
         }
         status.text = SecretsBundle.message("preview.resolving")
@@ -108,5 +109,17 @@ class RunConfigurationPreviewDialog(private val project: Project) : DialogWrappe
             "preview.source.varlock", source.functions.joinToString(", ") { "$it()" }, source.secrets.joinToString(", ") { it.reference.format() },
         )
         else -> SecretsBundle.message("preview.source.explicit")
+    }
+
+    companion object {
+        /**
+         * What the preview says for a configuration without references: an example written for the bound provider
+         * (`DB_PASSWORD=vault://#DB_PASSWORD` with Vault), or no example where none can be written without a bound project.
+         * Reads no files (called on the EDT).
+         */
+        fun noReferencesText(project: Project): String =
+            SecretBindingService.getInstance(project).boundReference("DB_PASSWORD", readProjectFile = false)
+                ?.let { SecretsBundle.message("preview.no.references", "DB_PASSWORD=$it") }
+                ?: SecretsBundle.message("preview.no.references.generic")
     }
 }

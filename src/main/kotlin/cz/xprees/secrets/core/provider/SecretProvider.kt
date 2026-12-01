@@ -270,7 +270,8 @@ fun usesBaseUrl(connection: SecretConnection): Boolean =
 
 /**
  * A field of a sign-in method. [validate] returns why a (non-blank) value is unusable, as a sentence for the connection dialog, or
- * null when it is fine.
+ * null when it is fine. An option that isn't specific to one method is the same instance in each method's [AuthMethod.options]:
+ * the connection dialog then keeps its value when the sign-in method is switched.
  */
 data class AuthOption(
     val key: String,

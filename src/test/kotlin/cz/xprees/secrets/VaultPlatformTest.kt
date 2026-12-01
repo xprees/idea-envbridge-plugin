@@ -43,7 +43,7 @@ class VaultPlatformTest : BasePlatformTestCase() {
             val secretKeys = listOf(VaultAuthMethods.OPTION_TOKEN, VaultAuthMethods.OPTION_SECRET_ID, VaultAuthMethods.OPTION_PASSWORD)
             connections.forEach { CredentialVault.removeAll(it.id, secretKeys) }
             SecretsAppSettings.getInstance().setConnections(emptyList())
-            ProjectSecretsSettings.getInstance(project).update { connectionId = null; projectId = null; environment = null; path = null; restrictToBoundProject = true }
+            ProjectSecretsSettings.getInstance(project).update { connectionId = null; projectId = null; environment = null; path = null; restrictToBoundProject = true; terminalReferences = null }
             SecretsService.getInstance().invalidate()
             VaultAuth.cliTokenFile = null
             mock.close()
@@ -294,6 +294,40 @@ class VaultPlatformTest : BasePlatformTestCase() {
         // fail closed on a missing field
         assertThatThrownBy { resolver.resolve(resolver.plan(mapOf("X" to "vault://secret/app/db#missing"))) }
             .isInstanceOf(SecretProviderException::class.java)
+    }
+
+    /**
+     * *New Terminal Tab with Secrets* without terminal references of its own gets every secret of the bound environment written for
+     * the bound provider (`vault://#(star)`, not `infisical://(star)`, which failed with "No Infisical project is bound"), and no error
+     * notification; references the user configured are kept as they are.
+     */
+    fun `test New Terminal Tab with Secrets follows the bound provider by default`() {
+        // As in the sandbox: a layout project, environment dev; every secret of the environment's root
+        seedLayout()
+        bind(layoutConnection(), "apps/myapp/{env}", "dev")
+        ProjectSecretsSettings.getInstance(project).update { terminalReferences = null }
+        assertThat(cz.xprees.secrets.terminal.TerminalSecrets.references(project)).isEqualTo("vault://#*")
+        assertThat(SecretBindingService.getInstance(project).boundScopeImport(readProjectFile = false)).isEqualTo("vault://#*")
+
+        val notified = mutableListOf<com.intellij.notification.Notification>()
+        project.messageBus.connect(testRootDisposable).subscribe(
+            com.intellij.notification.Notifications.TOPIC,
+            object : com.intellij.notification.Notifications {
+                override fun notify(notification: com.intellij.notification.Notification) {
+                    notified += notification
+                }
+            },
+        )
+        var fetched: cz.xprees.secrets.core.resolve.EnvResolution.Result? = null
+        cz.xprees.secrets.terminal.TerminalSecrets.fetch(project) { fetched = it }
+        com.intellij.testFramework.PlatformTestUtil.waitWithEventsDispatching("terminal secrets", { fetched != null || notified.isNotEmpty() }, 20)
+        assertThat(notified.map { "${it.title}: ${it.content}" }).isEmpty()
+        assertThat(fetched!!.environment).containsEntry("MODE", "development")
+
+        // configured references win, whatever is bound
+        ProjectSecretsSettings.getInstance(project).update { terminalReferences = "DB=vault://./db#password" }
+        assertThat(cz.xprees.secrets.terminal.TerminalSecrets.references(project)).isEqualTo("DB=vault://./db#password")
+        ProjectSecretsSettings.getInstance(project).update { terminalReferences = null }
     }
 
     fun `test an Infisical binding doesn't lend its environment to vault references`() {
