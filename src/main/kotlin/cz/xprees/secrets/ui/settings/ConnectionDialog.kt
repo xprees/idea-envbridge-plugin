@@ -117,7 +117,9 @@ class ConnectionDialog(
             }
             for (option in method.options) {
                 row(option.label) {
-                    cell(optionFields.getValue(method.id).getValue(option.key)).align(AlignX.FILL)
+                    // resizableColumn: with a "Choose…" button after it, the field no longer spans the row's last column and
+                    // would shrink to its minimum width (a few pixels)
+                    cell(optionFields.getValue(method.id).getValue(option.key)).align(AlignX.FILL).resizableColumn()
                     method.chooser?.takeIf { it.keys.firstOrNull() == option.key }?.let { chooser -> button(chooser.label) { runChooser(method, chooser) } }
                 }.visibleIf(visible)
             }
