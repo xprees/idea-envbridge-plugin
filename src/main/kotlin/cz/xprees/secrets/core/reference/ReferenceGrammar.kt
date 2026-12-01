@@ -24,6 +24,15 @@ interface ReferenceGrammar {
     fun build(scheme: String, scope: SecretScope, key: String?, defaults: SecretReference.Defaults?): SecretReference
 
     /**
+     * A reference to [key] in the root folder of the bound environment ([bound]: the binding's scope, null while no project is
+     * bound), or with a null [key] the scope import of every secret there (what terminals get when no terminal references are
+     * configured), as this grammar writes it. By default a reference naming nothing but the key, which reads the binding
+     * (`infisical://(star)`, `vault://#(star)`, `aws-sm://#KEY`); a grammar whose references always name their project builds it from
+     * [bound], and returns null when it can't.
+     */
+    fun boundReference(scheme: String, bound: SecretScope?, key: String?): SecretReference? = SecretReference(scheme, key = key)
+
+    /**
      * What is being typed at the end of [body] (the text after `scheme://` up to the caret), for completion: a project, a folder
      * segment or a key. Null leaves completion to the default (keys, with `[env:][folder/…/]` before them, as [PathGrammar]
      * writes them), also when [body] is no place to complete.

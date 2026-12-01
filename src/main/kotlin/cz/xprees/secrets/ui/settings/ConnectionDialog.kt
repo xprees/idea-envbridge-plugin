@@ -92,6 +92,18 @@ class ConnectionDialog(
     init {
         title = SecretsBundle.message(if (existing == null) "connection.title.add" else "connection.title.edit")
         init()
+        // Options every method has (the very same AuthOption, like Vault's environment layout) keep what was typed: the new
+        // method's fields take the values of the previous method's
+        var shownMethod = selectedMethod
+        methodCombo.addActionListener {
+            val method = selectedMethod
+            if (method.id != shownMethod.id) {
+                for (key in sharedOptionKeys(shownMethod, method)) {
+                    optionFields.getValue(method.id).getValue(key).text = optionFields.getValue(shownMethod.id).getValue(key).text
+                }
+                shownMethod = method
+            }
+        }
         // Fit the fields of the chosen method: the dialog shrinks back after a method with more fields (after the
         // panel's own visibility listeners ran)
         methodCombo.addActionListener { com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater({ if (isShowing) pack() }, com.intellij.openapi.application.ModalityState.any()) }
@@ -276,6 +288,15 @@ class ConnectionDialog(
             if (stale) remove()
             return false
         }
+
+        /**
+         * Keys of the options that [from] and [to] share, so their values survive a switch between the two methods: options that
+         * are the very same [AuthOption] instance in both (a provider's options common to all methods, such as Vault's namespace
+         * and environment layout). Options merely written alike in two methods (Infisical's client ID of OAuth and of a machine
+         * identity, Vault's auth mount with a different default) are method-specific and start empty.
+         */
+        fun sharedOptionKeys(from: AuthMethod, to: AuthMethod): List<String> =
+            to.options.filter { option -> from.options.any { it === option } }.map(AuthOption::key)
 
         /** Whether [url] is a page to open in the browser: https, or http on this machine. */
         fun isWebPage(url: String): Boolean {

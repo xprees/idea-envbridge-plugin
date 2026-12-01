@@ -17,6 +17,7 @@ import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.resolve.EnvResolution
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 import cz.xprees.secrets.core.resolve.ProdGuard
+import cz.xprees.secrets.core.resolve.SecretBindingService
 import cz.xprees.secrets.core.settings.ProjectSecretsSettings
 import cz.xprees.secrets.run.SecretsNotifications
 import java.util.concurrent.atomic.AtomicReference
@@ -27,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference
  * how a shell gets secrets: they are fetched first, then handed to the next tab the terminal starts.
  *
  * What the tab gets: the project's terminal references (Settings › Tools › EnvBridge › This Project) or, when none are set,
- * every secret of the bound folder.
+ * every secret of the bound environment, written for the bound provider ([TerminalSecrets.references]).
  */
 class NewTerminalWithSecretsAction : DumbAwareAction(AllIcons.Nodes.Padlock) {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
@@ -104,21 +105,18 @@ object TerminalSecretsHandoff {
 /** Fetching what terminals get, shared by the terminal actions. */
 object TerminalSecrets {
     /**
-     * Resolves the project's terminal references (or, when none are set, every secret of the bound folder) in the background,
+     * Resolves the project's terminal references (or, when none are set, every secret of the bound environment) in the background,
      * asks before production-like environments, reports warnings and hands the result to [then] on the EDT.
      */
     fun fetch(project: Project, then: (EnvResolution.Result) -> Unit) {
-        val configured = SecretsTerminalCustomizer.parse(ProjectSecretsSettings.getInstance(project).state.terminalReferences.orEmpty())
-        val references = configured.ifEmpty { SecretsTerminalCustomizer.parse(ProjectSecretsSettings.DEFAULT_TERMINAL_REFERENCES) }
-        val resolver = LaunchSecretResolver.getInstance(project)
-        val plan = resolver.plan(references)
-
         object : Task.Backgroundable(project, SecretsBundle.message("terminal.fetching"), true) {
             private var result: EnvResolution.Result? = null
 
             override fun run(indicator: ProgressIndicator) {
                 indicator.isIndeterminate = true
-                result = resolver.resolve(plan)
+                // The default references depend on the binding, which may read the provider's project file: off the EDT
+                val resolver = LaunchSecretResolver.getInstance(project)
+                result = resolver.resolve(resolver.plan(SecretsTerminalCustomizer.parse(references(project))))
             }
 
             override fun onSuccess() {
@@ -145,4 +143,13 @@ object TerminalSecrets {
             }
         }.queue()
     }
+
+    /**
+     * What terminals get: the project's terminal references when set (kept as they are, whatever is bound), else every secret
+     * of the bound environment for the bound provider ([SecretBindingService.boundScopeImport]). May read the provider's project
+     * file: call off the EDT.
+     */
+    fun references(project: Project): String =
+        ProjectSecretsSettings.getInstance(project).state.terminalReferences?.takeIf { it.isNotBlank() }
+            ?: SecretBindingService.getInstance(project).boundScopeImport()
 }

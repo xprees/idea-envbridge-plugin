@@ -95,6 +95,16 @@ object OnePasswordGrammar : ReferenceGrammar {
         append(ReferenceSyntax.formatQuery(listOfNotNull(reference.connectionId?.let { "connection" to it })))
     }
 
+    /**
+     * The vault is part of every 1Password reference: a field of the bound item, or every field of it (bound to a vault: every
+     * item of it; a single field can't be named there).
+     */
+    override fun boundReference(scheme: String, bound: SecretScope?, key: String?): SecretReference? {
+        bound ?: return null
+        if (key != null && SecretScope.normalizePath(bound.path) == "/") return null
+        return build(scheme, bound.copy(recursive = false), key, null)
+    }
+
     override fun build(scheme: String, scope: SecretScope, key: String?, defaults: SecretReference.Defaults?): SecretReference {
         val root = SecretScope.normalizePath(scope.path) == "/"
         return SecretReference(

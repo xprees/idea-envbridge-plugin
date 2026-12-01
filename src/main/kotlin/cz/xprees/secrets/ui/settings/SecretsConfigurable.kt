@@ -31,6 +31,7 @@ import com.intellij.ui.dsl.builder.selected
 import com.intellij.ui.layout.not
 import com.intellij.ui.layout.selected
 import com.intellij.util.ui.JBUI
+import com.intellij.openapi.util.text.StringUtil
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.SecretsIcons
 import cz.xprees.secrets.core.auth.CredentialVault
@@ -132,12 +133,16 @@ class SecretsConfigurable(private val project: Project) : BoundConfigurable(Secr
                             .bindSelected({ projectSettings.state.terminalEnabled }, { value -> projectSettings.update { terminalEnabled = value } })
                     }
                     row {
+                        // Empty: every secret of the bound environment, written for the bound provider (shown as the empty text)
+                        val defaultReferences = { SecretBindingService.getInstance(project).boundScopeImport(readProjectFile = false) }
                         textArea().rows(3).align(AlignX.FILL)
                             .bindText(
-                                { projectSettings.state.terminalReferences ?: ProjectSecretsSettings.DEFAULT_TERMINAL_REFERENCES },
-                                { value -> projectSettings.update { terminalReferences = value } },
+                                { projectSettings.state.terminalReferences.orEmpty() },
+                                { value -> projectSettings.update { terminalReferences = value.takeIf { it.isNotBlank() } } },
                             )
-                            .comment(SecretsBundle.message("terminal.references.comment"))
+                            .applyToComponent { emptyText.text = defaultReferences() }
+                            .also { cell -> cell.onReset { cell.component.emptyText.text = defaultReferences() } }
+                            .comment(StringUtil.escapeXmlEntities(SecretsBundle.message("terminal.references.comment", defaultReferences())))
                             .enabledIf(terminalCheckBox.selected)
                     }
                 }

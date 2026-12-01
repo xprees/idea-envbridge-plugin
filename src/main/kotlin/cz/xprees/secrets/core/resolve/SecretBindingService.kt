@@ -42,11 +42,7 @@ class SecretBindingService(private val project: Project) {
         val scope: SecretScope? get() = projectId?.let { SecretScope(it, environment, path) }
 
         fun defaults(): SecretReference.Defaults = SecretReference.Defaults(
-            projectId = projectId ?: throw SecretProviderException(
-                Kind.CONFIGURATION,
-                "No ${provider.displayName} project is bound to this IDE project. Pick one in Settings › Tools › EnvBridge " +
-                    "or add a project file (infisical init), or name it in the reference (?project=<id>).",
-            ),
+            projectId = projectId ?: throw SecretProviderException(Kind.CONFIGURATION, noProjectMessage(provider)),
             environment = environment,
             path = path,
         )
@@ -102,6 +98,34 @@ class SecretBindingService(private val project: Project) {
         return providers.firstOrNull { app.connectionsOf(it.id).isNotEmpty() } ?: providers.firstOrNull()
     }
 
+    /**
+     * The scope import of every secret of the bound environment (its root folder), as the [bound provider][boundProvider]'s grammar writes it
+     * ([cz.xprees.secrets.core.reference.ReferenceGrammar.boundReference]): `infisical://(star)` for Infisical, `vault://#(star)` for
+     * Vault, and so on. What terminals get when no terminal references are configured. With [readProjectFile] false only the
+     * IDE binding is used (no disk access, for the settings page on the EDT).
+     */
+    fun boundScopeImport(readProjectFile: Boolean = true): String =
+        boundReference(null, readProjectFile) ?: "${boundProvider()?.referenceScheme ?: "infisical"}://*"
+
+    /**
+     * A reference to [key] in the bound environment (every secret of its root folder when null), as the [bound provider][boundProvider]'s grammar
+     * writes it, or null when it can't be written without a bound project (1Password). See [boundScopeImport].
+     */
+    fun boundReference(key: String?, readProjectFile: Boolean = true): String? {
+        val provider = boundProvider() ?: return null
+        val bound = if (readProjectFile) bindingOrNull(provider)?.scope else ideBoundScope(provider)
+        return provider.referenceGrammar.boundReference(provider.referenceScheme, bound, key)?.let(provider.referenceGrammar::format)
+    }
+
+    /** The scope the IDE binding (This Project) names for [provider], without the project file; null when it names no project. */
+    private fun ideBoundScope(provider: SecretProvider): SecretScope? {
+        val state = ProjectSecretsSettings.getInstance(project).state
+        val connection = SecretsAppSettings.getInstance().connection(state.connectionId)?.takeIf { it.providerId == provider.id } ?: return null
+        val projectId = state.projectId?.takeIf { it.isNotBlank() } ?: return null
+        val environment = state.environment?.takeIf { it.isNotBlank() } ?: provider.defaultEnvironment(connection)
+        return SecretScope(projectId, environment, SecretScope.normalizePath(state.path))
+    }
+
     /** Like [binding], but null instead of an exception when nothing is configured. */
     fun bindingOrNull(provider: SecretProvider): Binding? = runCatching { binding(provider) }.getOrNull()
 
@@ -138,6 +162,15 @@ class SecretBindingService(private val project: Project) {
     }
 
     companion object {
+        /**
+         * Why a reference without a project can't be read when none is bound, and what to do, for [provider]: its own project
+         * file is suggested only where it has one ([SecretProvider.projectFileName]).
+         */
+        fun noProjectMessage(provider: SecretProvider): String =
+            "No ${provider.displayName} project is bound to this IDE project. Pick one in Settings › Tools › EnvBridge" +
+                (provider.projectFileName?.let { " or add a project file ($it)" } ?: "") +
+                ", or name the project in the reference."
+
         const val DEFAULT_ENVIRONMENT = "dev"
         /** Set on a run configuration, picks the environment its references read (any provider). */
         const val ENVIRONMENT_VARIABLE = "ENVBRIDGE_ENVIRONMENT"

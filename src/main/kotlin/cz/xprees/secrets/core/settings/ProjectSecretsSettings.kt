@@ -43,8 +43,11 @@ class ProjectSecretsSettings(private val project: Project) :
         /** Whether new terminal tabs of this project get secrets (opt-in). */
         var terminalEnabled by property(false)
 
-        /** What new terminal tabs get: one per line, a scope import (a reference whose last segment is `*`) or `NAME=infisical://…`. */
-        var terminalReferences by string(DEFAULT_TERMINAL_REFERENCES)
+        /**
+         * What new terminal tabs get: one per line, a scope import (a reference whose last segment is `*`) or `NAME=<reference>`.
+         * Null (or blank): every secret of the bound environment, written for the bound provider (see `TerminalSecrets.references`).
+         */
+        var terminalReferences by string()
     }
 
     /**
@@ -64,8 +67,6 @@ class ProjectSecretsSettings(private val project: Project) :
     }
 
     companion object {
-        const val DEFAULT_TERMINAL_REFERENCES = "infisical://*"
-
         /** Project-level topic: the binding (connection, project, environment, folder) may have changed. */
         @JvmField
         val BINDING_TOPIC: Topic<BindingListener> = Topic.create("EnvBridge binding", BindingListener::class.java)
