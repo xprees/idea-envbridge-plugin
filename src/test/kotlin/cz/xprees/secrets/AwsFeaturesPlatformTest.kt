@@ -295,6 +295,140 @@ class AwsFeaturesPlatformTest : BasePlatformTestCase() {
         assertThat(mock.requests("GetSecretValue").size + mock.requests("BatchGetSecretValue").size).isLessThanOrEqualTo(2)
     }
 
+    // ---- Pinned versions ------------------------------------------------------------------------------------------------
+
+    fun `test a reference pinned to AWSPREVIOUS or a version ID reads that version, cached apart from the current one`() {
+        val connection = connection()
+        bind(connection, "myapp", "dev")
+        val firstVersion = mock.secrets.getValue("myapp/dev").current().first
+        mock.write("myapp/dev", """{"DB_PASSWORD":"new-pass","PORT":5432}""")
+        val resolver = LaunchSecretResolver.getInstance(project)
+        val plan = resolver.plan(
+            linkedMapOf(
+                "NOW" to "aws-sm://#DB_PASSWORD",
+                "BEFORE" to "aws-sm://#DB_PASSWORD?versionStage=AWSPREVIOUS",
+                "BY_ID" to "aws-sm://myapp/dev#DB_PASSWORD?versionId=$firstVersion",
+                "EXPLICIT_CURRENT" to "aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSCURRENT",
+                "PROD" to "aws-sm://myapp/prod#DB_PASSWORD",
+            ),
+        )
+        mock.requests.clear()
+        val result = resolver.resolve(plan)
+        assertThat(result.environment)
+            .containsEntry("NOW", "new-pass").containsEntry("BEFORE", "dev-pass").containsEntry("BY_ID", "dev-pass")
+            .containsEntry("EXPLICIT_CURRENT", "new-pass").containsEntry("PROD", "prod-pass")
+        // the current secrets in one batch; each pinned version with its own GetSecretValue naming it
+        assertThat(mock.requests("BatchGetSecretValue").single().body.getAsJsonArray("SecretIdList").map { it.asString })
+            .containsExactlyInAnyOrder("myapp/dev", "myapp/prod")
+        val pinned = mock.requests("GetSecretValue").map { it.body }
+        assertThat(pinned.mapNotNull { it.get("VersionStage")?.asString }).containsExactly("AWSPREVIOUS")
+        assertThat(pinned.mapNotNull { it.get("VersionId")?.asString }).containsExactly(firstVersion)
+        assertThat(pinned).allMatch { !(it.has("VersionStage") && it.has("VersionId")) }
+
+        // browsing caches: the previous version and the current one never answer for each other
+        val service = SecretsService.getInstance()
+        val current = SecretScope("myapp", "dev")
+        val previous = SecretScope("myapp", "dev", version = "versionStage=AWSPREVIOUS")
+        assertThat(service.secrets(connection, current).first { it.key == "DB_PASSWORD" }.value.reveal()).isEqualTo("new-pass")
+        assertThat(service.secrets(connection, previous).first { it.key == "DB_PASSWORD" }.value.reveal()).isEqualTo("dev-pass")
+        assertThat(service.secrets(connection, current).first { it.key == "DB_PASSWORD" }.value.reveal()).isEqualTo("new-pass")
+        // the provider's own memory doesn't mix them either (read with fresh = false, as browsing does)
+        val client = client(connection)
+        client.listProjects()
+        assertThat(client.listSecrets(previous, fresh = false).first { it.key == "DB_PASSWORD" }.value.reveal()).isEqualTo("dev-pass")
+        assertThat(client.listSecrets(current, fresh = false).first { it.key == "DB_PASSWORD" }.value.reveal()).isEqualTo("new-pass")
+        assertThat(client.listSecrets(previous, fresh = false).first { it.key == "DB_PASSWORD" }.value.reveal()).isEqualTo("dev-pass")
+
+        // a label no version has
+        val missing = failure { client.listSecrets(SecretScope("myapp", "dev", version = "versionStage=NOPE")) }
+        assertThat(missing.kind).isEqualTo(Kind.NOT_FOUND)
+        assertThat(missing.message).contains("the version labelled NOPE of myapp/dev")
+    }
+
+    fun `test pinning both a label and an ID is a configuration error, and pinned versions are never written`() {
+        val connection = connection()
+        bind(connection, "myapp", "dev")
+        val resolver = LaunchSecretResolver.getInstance(project)
+        val both = failure { resolver.resolve(resolver.plan(mapOf("X" to "aws-sm://#DB_PASSWORD?versionStage=AWSPREVIOUS&versionId=abc"))) }
+        assertThat(both.kind).isEqualTo(Kind.CONFIGURATION)
+        assertThat(both.message).contains("X:").contains("can't be combined")
+
+        mock.write("myapp/dev", """{"DB_PASSWORD":"new-pass"}""")
+        mock.requests.clear()
+        val previous = SecretScope("myapp", "dev", version = "versionStage=AWSPREVIOUS")
+        val service = SecretsService.getInstance()
+        for (write in listOf<() -> Unit>(
+            { service.updateSecret(connection, previous, "DB_PASSWORD", SecretValue("x")) },
+            { service.createSecret(connection, previous, "NEW", SecretValue("x")) },
+            { service.deleteSecrets(connection, previous, listOf("DB_PASSWORD")) },
+            { service.copySecrets(connection, previous, emptyList(), SecretScope("myapp", "prod")) },
+            { service.moveSecrets(connection, SecretScope("myapp", "prod"), emptyList(), previous, false) },
+        )) {
+            val refused = failure(write)
+            assertThat(refused.kind).isEqualTo(Kind.CONFIGURATION)
+            assertThat(refused.message).contains("pinned")
+        }
+        // the client refuses on its own as well
+        val direct = failure { client(connection).updateSecret(previous, "DB_PASSWORD", SecretValue("x")) }
+        assertThat(direct.message).contains("the version labelled AWSPREVIOUS").contains("only reads")
+        assertThat(mock.requests.map { it.action }).doesNotContain("PutSecretValue", "UpdateSecretVersionStage", "CreateSecret")
+        assertThat(mock.current("myapp/dev")).isEqualTo("""{"DB_PASSWORD":"new-pass"}""")
+    }
+
+    fun `test the editor treats a pinned reference as unknown, not missing`() {
+        val connection = connection()
+        bind(connection, "myapp", "dev")
+        val snapshot = KeysIndex.getInstance(project).refreshNow()!!
+        fun resolved(text: String) = cz.xprees.secrets.core.resolve.EnvReferences.find(text, cz.xprees.secrets.editor.EditorReferences.schemes()).single()
+            .let { cz.xprees.secrets.editor.EditorReferences.resolve(project, it, snapshot)!! }
+        assertThat(resolved("aws-sm://#DB_PASSWORD").info).isNotNull()
+        // only current keys are indexed: a key that existed only in an older version isn't reported missing
+        val pinned = resolved("aws-sm://#OLD_KEY?versionStage=AWSPREVIOUS")
+        assertThat(pinned.indexed).isFalse()
+        assertThat(pinned.info).isNull()
+        assertThat(resolved("aws-sm://#OLD_KEY").let { it.indexed && it.info == null }).isTrue()
+    }
+
+    // ---- Binary secrets -------------------------------------------------------------------------------------------------
+
+    fun `test a binary secret is read as UTF-8 text when it is valid UTF-8, and never written`() {
+        mock.put("myapp/bin", null, """{"TOKEN":"čaj-☕","N":1}""".toByteArray(Charsets.UTF_8))
+        mock.put("myapp/cert", null, "-----BEGIN-----\nabc\n".toByteArray(Charsets.UTF_8))
+        mock.put("myapp/raw", null, byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00))
+        val connection = connection()
+        val client = client(connection)
+        val bin = client.listSecrets(SecretScope("myapp", "bin"))
+        assertThat(bin.map { it.key to it.value.reveal() }).containsExactly("TOKEN" to "čaj-☕", "N" to "1")
+        assertThat(bin.first { it.key == "N" }.jsonValue).isTrue()
+        // a JSON null reads as an empty value, as before, marked as JSON (so varlock's whole-secret JSON keeps it null)
+        mock.put("myapp/nulls", """{"NONE":null,"EMPTY":""}""")
+        val nulls = client.listSecrets(SecretScope("myapp", "nulls")).associateBy { it.key }
+        assertThat(nulls.getValue("NONE").value.reveal()).isEmpty()
+        assertThat(nulls.getValue("NONE").jsonValue).isTrue()
+        assertThat(nulls.getValue("EMPTY").jsonValue).isFalse()
+        assertThat(client.listSecrets(SecretScope("myapp", "cert")).single().let { it.key to it.value.reveal() }).isEqualTo("cert" to "-----BEGIN-----\nabc\n")
+        val raw = failure { client.listSecrets(SecretScope("myapp", "raw")) }
+        assertThat(raw.kind).isEqualTo(Kind.CONFIGURATION)
+        assertThat(raw.message).isEqualTo("myapp/raw holds a binary value (SecretBinary), which EnvBridge doesn't read")
+
+        // read in a batch as well
+        bind(connection, "myapp", "bin")
+        val resolver = LaunchSecretResolver.getInstance(project)
+        mock.requests.clear()
+        val result = resolver.resolve(resolver.plan(linkedMapOf("TOKEN" to "aws-sm://#TOKEN", "CERT" to "aws-sm://myapp/cert#cert")))
+        assertThat(result.environment).containsEntry("TOKEN", "čaj-☕").containsEntry("CERT", "-----BEGIN-----\nabc\n")
+        assertThat(mock.requests("BatchGetSecretValue")).hasSize(1)
+
+        // writes leave binary secrets as they are
+        val update = failure { SecretsService.getInstance().updateSecret(connection, SecretScope("myapp", "bin"), "TOKEN", SecretValue("x")) }
+        assertThat(update.kind).isEqualTo(Kind.CONFIGURATION)
+        assertThat(update.message).contains("binary").contains("doesn't change it")
+        assertThat(failure { SecretsService.getInstance().createSecret(connection, SecretScope("myapp", "raw"), "K", SecretValue("x")) }.message)
+            .contains("which EnvBridge doesn't read")
+        assertThat(mock.requests("PutSecretValue")).isEmpty()
+        assertThat(mock.secrets.getValue("myapp/bin").current().second.string).isNull()
+    }
+
     // ---- Descriptions, tags, rotation ------------------------------------------------------------------------------------
 
     fun `test descriptions are the keys' comments, and editing one changes the secret's description without a new version`() {

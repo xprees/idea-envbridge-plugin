@@ -5,7 +5,11 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.provider.SecretProviderException.Kind
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 
 /**
@@ -38,10 +42,14 @@ class AwsApi(val http: AwsHttp) {
     /** What `GetSecretValue` returned. [toString] leaves the value out. */
     class Value(
         val name: String,
-        /** The version that has `AWSCURRENT`, which a check-and-set write names. */
+        /** The version read (for a current read the one that has `AWSCURRENT`, which a check-and-set write names). */
         val versionId: String,
-        /** `SecretString`, or null when the secret holds a binary value. */
+        /**
+         * `SecretString`, or a binary value (`SecretBinary`) that is valid UTF-8 as that text (as varlock decodes it); null for a
+         * binary value that isn't valid UTF-8.
+         */
         val string: String?,
+        /** The secret holds a binary value (`SecretBinary`), whether or not [string] could decode it. */
         val binary: Boolean,
     ) {
         override fun toString(): String = "Value($name, version=$versionId, binary=$binary)"
@@ -105,16 +113,15 @@ class AwsApi(val http: AwsHttp) {
         return listed(o, "VersionIdsToStages") ?: Listed(name)
     }
 
-    /** The current value of [name]. */
-    fun getSecretValue(keys: AwsKeys, name: String): Value {
-        val o = http.call("GetSecretValue", JsonObject().apply { addProperty("SecretId", name) }, keys, "Reading $name")
-        val string = o.str("SecretString")
-        return Value(
-            name = name,
-            versionId = o.str("VersionId").orEmpty(),
-            string = string,
-            binary = string == null && o.has("SecretBinary"),
-        )
+    /** The current value of [name], or the value of the [version] it pins (`VersionStage` / `VersionId`). */
+    fun getSecretValue(keys: AwsKeys, name: String, version: AwsVersion? = null): Value {
+        val body = JsonObject().apply {
+            addProperty("SecretId", name)
+            version?.stage?.let { addProperty("VersionStage", it) }
+            version?.id?.let { addProperty("VersionId", it) }
+        }
+        val o = http.call("GetSecretValue", body, keys, if (version == null) "Reading $name" else "Reading ${version.describe()} of $name")
+        return value(o, name)
     }
 
     /**
@@ -137,8 +144,7 @@ class AwsApi(val http: AwsHttp) {
             o.getAsJsonArray("SecretValues")?.forEach { e ->
                 val v = e.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
                 val name = v.str("Name") ?: return@forEach
-                val string = v.str("SecretString")
-                values[name] = Value(name, v.str("VersionId").orEmpty(), string, binary = string == null && v.has("SecretBinary"))
+                values[name] = value(v, name)
             }
             o.getAsJsonArray("Errors")?.forEach { e ->
                 val err = e.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
@@ -227,6 +233,27 @@ class AwsApi(val http: AwsHttp) {
         const val PENDING = "ENVBRIDGE_PENDING"
 
         private fun JsonObject.str(name: String): String? = get(name)?.takeIf { it.isJsonPrimitive }?.asString
+
+        /** A `GetSecretValue` answer or `BatchGetSecretValue` entry; a binary value is decoded when it is valid UTF-8. */
+        private fun value(o: JsonObject, name: String): Value {
+            val string = o.str("SecretString")
+            val binary = string == null && o.has("SecretBinary")
+            return Value(name, o.str("VersionId").orEmpty(), string ?: o.str("SecretBinary")?.takeIf { binary }?.let(::decodeBinary), binary)
+        }
+
+        /**
+         * `SecretBinary` (base64 in the JSON protocol) as UTF-8 text, or null when it isn't base64 or the bytes aren't valid UTF-8
+         * (decoded strictly: nothing is replaced, so what is passed on is exactly what is stored).
+         */
+        fun decodeBinary(base64: String): String? {
+            val bytes = runCatching { Base64.getDecoder().decode(base64.trim()) }.getOrNull() ?: return null
+            return runCatching {
+                StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString()
+            }.getOrNull()
+        }
 
         /** An AWS timestamp: epoch seconds (JSON 1.1) or ISO-8601 text; null when absent or unreadable. */
         fun timestamp(e: JsonElement?): Instant? {

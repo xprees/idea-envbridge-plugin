@@ -386,7 +386,10 @@ class VaultApi(val http: VaultHttp) {
             else -> value.toString()
         }
 
-        /** Whether [textOf] gives [value] as JSON text (anything but a string or null). */
-        fun isJson(value: JsonElement?): Boolean = value != null && value !is JsonNull && !(value is JsonPrimitive && value.isString)
+        /**
+         * Whether a field is marked [cz.xprees.secrets.core.model.SecretEntry.jsonValue]: [textOf] gives it as JSON text, or it is
+         * `null` (whose text is empty), anything but a string.
+         */
+        fun isJson(value: JsonElement?): Boolean = value != null && !(value is JsonPrimitive && value.isString)
     }
 }

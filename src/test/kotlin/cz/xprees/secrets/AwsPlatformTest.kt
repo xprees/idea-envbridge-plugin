@@ -42,7 +42,8 @@ class AwsPlatformTest : BasePlatformTestCase() {
         mock.put("myapp/prod", """{"DB_PASSWORD":"prod-pass"}""")
         mock.put("team/web/dev", """{"PUBLIC_URL":"http://localhost:3000"}""")
         mock.put("legacy-token", "plain-token-value")
-        mock.put("myapp/blob", null, byteArrayOf(1, 2, 3))
+        // not valid UTF-8: refused (a valid one is read as text, see AwsFeaturesPlatformTest)
+        mock.put("myapp/blob", null, byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 1))
         mock.put("broken//name", "{}")
     }
 
@@ -225,7 +226,7 @@ class AwsPlatformTest : BasePlatformTestCase() {
 
         val binary = failure { client.listSecrets(SecretScope("myapp", "blob")) }
         assertThat(binary.kind).isEqualTo(Kind.CONFIGURATION)
-        assertThat(binary.message).contains("binary")
+        assertThat(binary.message).contains("holds a binary value (SecretBinary), which EnvBridge doesn't read")
 
         // signing out forgets the stored key
         client.signOut()

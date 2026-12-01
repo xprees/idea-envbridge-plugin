@@ -645,16 +645,20 @@ can still be named (`infisical("OLD")` → `infisical("NEW")`, a folder → `inf
 
 Left out: `@setValuesBulk` (also `infisicalBulk`, `dopplerBulk`, `opLoadEnvironment`; see the decision above), `random*`,
 `remap`, `regex`, `domainFromUrl`, `awsParam` (Parameter Store isn't a provider; see above), `vaultToken` (refused), directory
-imports, `@disable`, terminals, rewriting calls of named instances or with dynamic arguments, `null` fields in Vault `raw=true`
-and whole AWS secrets (they come back as `""`; varlock keeps `null`), key order of a whole AWS secret beyond what the JSON
-object keeps, binary AWS secrets (varlock decodes `SecretBinary` as UTF-8; EnvBridge refuses them), empty Infisical values
+imports, `@disable`, terminals, rewriting calls of named instances or with dynamic arguments, key order of a whole AWS secret
+beyond what the JSON object keeps, binary AWS secrets that aren't valid UTF-8 (varlock decodes `SecretBinary` as UTF-8 and
+replaces what isn't; EnvBridge decodes valid UTF-8 the same way and refuses the rest), AWS version pins in `awsSecret()` (the
+aws-secrets plugin 1.3.0 has no `versionStage` / `versionId` argument and always reads `AWSCURRENT`; `aws-sm://…?versionStage=`
+references are EnvBridge's own and `VarlockSecrets.call` never writes them as a call), empty Infisical values
 (varlock 2.1.3 fails on them; EnvBridge passes ""), varlock's process-environment precedence over file values (EnvBridge: the
 configuration wins, then files, then the IDE's environment for names no file defines).
 
 **Typed JSON.** Vault `raw=true` (several fields) and a whole AWS JSON secret pass the stored JSON through with its types, as
 varlock does (`{"port":5432}` stays a number). `SecretEntry.jsonValue` (default false) marks a value that is the JSON text of a
 non-string field; only the Vault provider (`VaultApi.readFields`, `isJson`) and the AWS client set it, other callers keep reading
-the same text as before. `VarlockLaunch.json` rebuilds the object from it (a marked value that doesn't parse stays a string), and
+the same text as before. A JSON `null` field is marked too, with an empty value (its text, as before): a string is never marked,
+so a marked empty value can only be `null`, and `VarlockLaunch.json` writes it back as `null` (as varlock keeps it); a single
+field read alone stays `""`. `VarlockLaunch.json` rebuilds the object from it (a marked value that doesn't parse stays a string), and
 an AWS dotted key only walks into a field marked as JSON, so a string holding JSON text isn't walked into, as in varlock. The
 whole value is masked as a secret like any other.
 
@@ -1469,8 +1473,12 @@ with the placeholders `{project}` and `{env}` for teams that name secrets differ
   same reference therefore works for connections with different layouts (tested with both).
 
 Names AWS allows but the mapping can't express are left out of listings and refused in references: a name ending with `/` or
-containing `//`. Secrets scheduled for deletion are not listed (ListSecrets' default). **Binary secrets** (`SecretBinary`) are
-not supported: reading one is CONFIGURATION "holds a binary value, which EnvBridge doesn't read"; nothing writes them.
+containing `//`. Secrets scheduled for deletion are not listed (ListSecrets' default). **Binary secrets** (`SecretBinary`, base64 in
+the JSON protocol) are read as their UTF-8 text when the bytes are valid UTF-8 (decoded strictly, nothing replaced; varlock
+decodes them as UTF-8 too), then like a `SecretString` (a JSON object's fields are keys, anything else one plain key), from
+`GetSecretValue` and `BatchGetSecretValue` alike. Bytes that aren't valid UTF-8 stay CONFIGURATION "holds a binary value
+(SecretBinary), which EnvBridge doesn't read". Writes leave binary secrets alone: a write would store `SecretString`, so a write to
+one is refused before anything is sent ("reads it as text but doesn't change it"; the invalid ones with the message above).
 
 ### References
 
@@ -1484,6 +1492,8 @@ aws-sm://myapp/dev#*                         every key of myapp/dev (scope impor
 aws-sm://#DB_PASSWORD                        key DB_PASSWORD of the bound secret (bound prefix + selected environment)
 aws-sm://#DB_PASSWORD?env=prod               bound prefix, environment prod (?project=<prefix> names another prefix)
 aws-sm://myapp/dev#DB_PASSWORD?connection=Work
+aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS   the version labelled AWSPREVIOUS (read only)
+aws-sm://myapp/dev#DB_PASSWORD?versionId=<id>             one version by its ID (read only)
 ```
 
 - The part before `#` is *project/environment* (split at the last `/`), which is the secret's name under the default layout; with
@@ -1500,6 +1510,17 @@ aws-sm://myapp/dev#DB_PASSWORD?connection=Work
   key called `*`.
 - Refused with a message: no `#` ("add #KEY, or #* for every key"), an empty key, whitespace, `*` inside the name, a name
   ending with `/` or containing `//`, unknown parameters. The query may follow the name or the key (as in `vault://`).
+- **Pinned versions** (`?versionStage=<label>`, `?versionId=<id>`; `AwsVersion`): read with `GetSecretValue` `{SecretId,
+  VersionStage}` or `{SecretId, VersionId}`. Both at once is a configuration error ("can't be combined") when the reference is
+  parsed, so a launch fails closed naming the variable; `versionStage=AWSCURRENT` is the default and is dropped from the
+  reference. The pin travels as `SecretReference.version` → `SecretScope.version` (the parameter as written,
+  `versionStage=AWSPREVIOUS`); the scope is the cache key of `SecretsService`, so another version never answers for the current
+  one. The client reads pinned scopes one by one (`BatchGetSecretValue` takes no version), never keeps them in `AwsMemory` and
+  leaves them out of read-ahead. They only read: `SecretsService` and the client refuse every write, move, copy and rotation of a
+  pinned scope before sending anything, `MovedReferences` leaves pinned references as they are (the older version keeps its
+  keys) and `VarlockSecrets.call` doesn't turn them into `awsSecret()`. Editor hints treat them as unknown rather than missing
+  (`EditorReferences.resolve`: the keys index lists current keys only), so no hint, gutter icon or missing-key warning. Pins
+  work with scope imports (`#*?versionStage=AWSPREVIOUS`) and the short form.
 - **No `?region=`**: a connection is one region; a secret in another region is reached through a connection for that region
   (`?connection=`). Cross-region references would need the client to sign for another endpoint with the same credentials,
   which the SPI's scope doesn't carry.
@@ -1512,7 +1533,7 @@ aws-sm://myapp/dev#DB_PASSWORD?connection=Work
 | Several environments' keys at once | `BatchGetSecretValue` `{SecretIdList: [≤ 20 names], NextToken}` → `SecretValues[]` (`Name`, `VersionId`, `SecretString`) and `Errors[]` (`SecretId`, `ErrorCode`, `Message`), see *Fewer requests* |
 | Description of a secret | `UpdateSecret` `{SecretId, Description, ClientRequestToken}` without `SecretString`, so no new version (the token, which the SDKs always send, names a version only together with a value; LocalStack requires it); `DescribeSecret` to see whether a secret has one |
 | Rotate now | `RotateSecret` `{SecretId, ClientRequestToken}` (the secret's stored rotation settings, `RotateImmediately` defaulting to true) |
-| Keys of an environment | `GetSecretValue` `{SecretId: name}` → `SecretString` / `SecretBinary`, `VersionId` |
+| Keys of an environment | `GetSecretValue` `{SecretId: name}` → `SecretString` / `SecretBinary`, `VersionId`; a pinned reference adds `VersionStage` or `VersionId` |
 | Create an environment, or the first key of a missing secret | `CreateSecret` `{Name, SecretString, ClientRequestToken}` (fails with `ResourceExistsException` if it exists: an atomic create) |
 | Change keys | `PutSecretValue` + `UpdateSecretVersionStage`, see *Writes* |
 | Sign-in check | `ListSecrets` `{MaxResults: 1}` |
@@ -1728,7 +1749,8 @@ custom addresses get none.
 - `AwsSigV4Test`: the test-suite vectors above (canonical request, string to sign, signature), the signing key derivation.
 - `AwsGrammarTest`: full names with any prefix depth, leading `/`, `#*` / `#**`, the short `#KEY` form, percent-encoding of
   names and keys, `?connection=` before and after the key, round trips, `build()` with and without a binding, and every
-  malformed form with its message; name ↔ project/environment mapping.
+  malformed form with its message; name ↔ project/environment mapping; `?versionStage=` / `?versionId=` (round trips, the
+  scope carrying them, `AWSCURRENT` dropped, both at once and empty values refused); strict UTF-8 decoding of binary values.
 - `AwsNameLayoutTest`: the default layout equals the original mapping; environment-first, fixed-start, suffixed and `-`/`.`
   separated layouts; the "shortest environment" rule; creation refusing names that wouldn't read back; every invalid template with
   its reason; the server-side prefix combined with the name prefix option.
@@ -1739,14 +1761,19 @@ custom addresses get none.
   and by `LastChangedDate`), the keys index from one batch; descriptions as comments, the description edit without a new version,
   descriptions from new keys; rotation info, *Rotate Now* only with rotation on and not when read-only, a rotation during a write
   refused as "changed meanwhile"; the IAM Identity Center device flow (slow_down, pending, the code shown, the URL opened, tokens
-  only in PasswordSafe, never in URLs), account/role picking, several accounts and roles chosen at sign-in across pages and
+  only in PasswordSafe, never in URLs), pinned versions (a launch with `AWSPREVIOUS`, a version ID and the current value: current
+  secrets batched, each pin its own `GetSecretValue`; browsing caches and `AwsMemory` keeping versions apart; an unknown label;
+  both pins refused; every write to a pinned scope refused with nothing sent; the editor treating pins as unknown), binary
+  secrets (valid UTF-8 JSON and plain text read, also batched; invalid UTF-8 refused; writes refused; JSON `null` marked),
+  account/role picking, several accounts and roles chosen at sign-in across pages and
   remembered in the settings (no token there), cancelling the choice, *Choose…* reusing the stored token or signing in (its
   session stored only on OK; Cancel after a Choose… for a changed start URL keeps the old session working), a
   switched account/role used with the same session, denied and expired codes, role credentials re-fetched, the token
   renewed with the refresh token, AUTH_REQUIRED when that fails, sign-out with logout; option validation.
 - `MockAwsSecretsManager`: a JDK HttpServer speaking JSON 1.1. It **verifies each request's SigV4 signature** with the known
   secret (and rejects a wrong one with `InvalidSignatureException`, an unknown key with `UnrecognizedClientException`), checks
-  the credential scope's region and service, and implements `ListSecrets` (pages, name filter), `GetSecretValue`,
+  the credential scope's region and service, and implements `ListSecrets` (pages, name filter), `GetSecretValue` (also by
+  `VersionStage` / `VersionId`),
   `CreateSecret`, `PutSecretValue` and `UpdateSecretVersionStage` (with AWS's `RemoveFromVersionId` check); `DeleteSecret` is
   answered with an error and asserted never to be called. It can deny actions per secret (`AccessDeniedException`), throttle,
   and change a secret "meanwhile".
@@ -1764,7 +1791,9 @@ custom addresses get none.
   resolving under it, creating); `BatchGetSecretValue` (LocalStack 4.14 implements it, including per-secret `Errors`; the
   AccessDenied fallback is mock-only because LocalStack doesn't enforce IAM); descriptions and tags from ListSecrets, the
   description edit keeping the current version; `RotateSecret` refused (LocalStack needs a rotation Lambda, so a real rotation
-  isn't tested).
+  isn't tested); references pinned with `versionStage=AWSPREVIOUS` and `versionId=` (an unknown label, both at once, writes
+  refused); binary secrets created with `SecretBinary` (valid UTF-8 read, also through `BatchGetSecretValue`; invalid UTF-8
+  refused; writes refused).
 - `MockAwsSso`: the `sso-oidc` and portal endpoints (device code and refresh-token grants, OAuth errors, bearer header, logout).
 
 ### Known limits and unverified assumptions
@@ -1778,7 +1807,9 @@ custom addresses get none.
   Identity Center instance was used. Whether every region issues refresh tokens for the `sso:account:access` scope wasn't checked;
   without one, the user signs in again when the access token expires (typically after 8 hours, set by the administrator).
   `credential_process` is not run by EnvBridge directly (the CLI runs it).
-- No cross-region references; one connection per region. No `?versionStage=` / `?versionId=` (always `AWSCURRENT`).
+- No cross-region references; one connection per region. Pinned versions (`?versionStage=` / `?versionId=`) only read, one
+  `GetSecretValue` each (not batched); the tool window, hover values and the keys index show the current version only. Binary
+  secrets are read only when valid UTF-8 and never written.
 - The keys index (completion) re-reads the bound project's environments every 10 minutes; with the version check and batches
   that is one `ListSecrets` page per 100 secrets and one `BatchGetSecretValue` per 20 changed environments (one `GetSecretValue`
   per changed environment where the batch is denied). The `LastChangedDate` fallback has second resolution on AWS; the version ID

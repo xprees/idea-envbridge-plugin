@@ -32,8 +32,16 @@ data class SecretReference(
     val recursive: Boolean = false,
     val projectId: String? = null,
     val connectionId: String? = null,
+    /**
+     * A version other than the current one, in the provider's words (AWS: `versionStage=AWSPREVIOUS` or `versionId=<id>`), or
+     * null for the current version. Such a reference only reads: see [SecretScope.version].
+     */
+    val version: String? = null,
 ) {
     val isScope: Boolean get() = key == null
+
+    /** Whether the reference pins a version other than the current one. */
+    val isPinned: Boolean get() = version != null
 
     /** The scope this reference reads from: the environment (and project) left open come from [binding]; no folder is the root. */
     fun scope(binding: Defaults): SecretScope = SecretScope(
@@ -41,6 +49,7 @@ data class SecretReference(
         environment = environment ?: binding.environment,
         path = SecretScope.normalizePath(path ?: "/"),
         recursive = recursive,
+        version = version,
     )
 
     /** Canonical text form in the provider's grammar; [parse] of it gives an equal reference. */

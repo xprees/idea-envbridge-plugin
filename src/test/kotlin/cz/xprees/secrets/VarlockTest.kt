@@ -218,6 +218,9 @@ class VarlockTest {
             listOf(entry("port", "5432", json = true), entry("quoted", "5432"), entry("tls", "true", json = true), entry("nested", """{"a":[1,null]}""", json = true), entry("s", "x")),
         )
         assertThat(text).isEqualTo("""{"port":5432,"quoted":"5432","tls":true,"nested":{"a":[1,null]},"s":"x"}""")
+        // JSON null stays null (marked, with an empty value); an empty string stays a string
+        assertThat(cz.xprees.secrets.run.VarlockLaunch.json(listOf(entry("none", "", json = true), entry("empty", ""))))
+            .isEqualTo("""{"none":null,"empty":""}""")
         // A value marked as JSON that doesn't parse stays a string
         assertThat(cz.xprees.secrets.run.VarlockLaunch.json(listOf(entry("bad", "{", json = true)))).isEqualTo("""{"bad":"{"}""")
     }
@@ -259,6 +262,8 @@ class VarlockTest {
         assertThat(VarlockSecrets.call(ref("doppler://STRIPE"), "STRIPE")).isEqualTo("doppler()")
         assertThat(VarlockSecrets.call(ref("aws-sm://myapp/dev#DB_PASSWORD"), "X")).isEqualTo("awsSecret(\"myapp/dev#DB_PASSWORD\")")
         assertThat(VarlockSecrets.call(ref("aws-sm://#DB_PASSWORD"), "X")).isNull()
+        // awsSecret() of the aws-secrets plugin 1.3.0 can't name a version
+        assertThat(VarlockSecrets.call(ref("aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS"), "X")).isNull()
 
         // Round trip: the written call maps back to the same reference
         for ((text, key) in listOf("infisical://backend/API_KEY" to "X", "vault://secret/app/db#password" to "PW", "doppler://STRIPE" to "STRIPE")) {

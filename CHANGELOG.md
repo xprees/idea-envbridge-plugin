@@ -4,6 +4,13 @@
 
 ### Added
 
+- **AWS: read an older version of a secret.** `aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS` reads the version with
+  that staging label, `?versionId=<id>` one version by its ID (not both at once). The default stays `AWSCURRENT`. Such references
+  only read: EnvBridge never writes a pinned version, caches it apart from the current one, and editor hints don't report its
+  keys as missing (they only know the current keys)
+- **AWS: binary secrets** (`SecretBinary`) are read as text when they are valid UTF-8, as varlock reads them; others are still
+  refused, and EnvBridge doesn't write binary secrets
+
 - **AWS IAM Identity Center: choose the account and role.** When an SSO connection names no account ID or role name and you can
   use several, *Sign In* shows a searchable list of your accounts (name, ID and email, all pages of them) and then the roles of the
   one you chose, and remembers the choice in the connection's settings. A **Choose…** button next to the account ID in the
@@ -38,7 +45,7 @@
   `hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2, `aws-secrets-plugin` 1.3.0): `awsSecret("name#db.host")` reads nested
   JSON and names secrets exactly also under a connection's *Name layout*; `vaultSecret(…, raw=true)` of a one-field secret gives
   that field's value, and of several fields (like a whole `awsSecret("name")`) the stored JSON with its types (`5432` stays a
-  number); `allowMissing` only where the plugin has it (`infisical()`, `op()`), with the function's value winning over
+  number, `null` stays `null`); `allowMissing` only where the plugin has it (`infisical()`, `op()`), with the function's value winning over
   the instance's; `@initOp(connectHost=…)` picks your 1Password Connect connection, `account=` / `@initAws(profile=…)` prefer a
   matching connection. `awsParam()` (Parameter Store), `vaultToken()` and the bulk loaders (`infisicalBulk()`, `dopplerBulk()`,
   `opLoadEnvironment()` in `@setValuesBulk`) now stop a launch with a message saying why and what to use instead. The plugins'

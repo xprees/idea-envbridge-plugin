@@ -109,7 +109,8 @@ data class SecretEntry(
     /**
      * [value] is the JSON text of a field that isn't a string (a number, boolean, object or array) in a secret stored as JSON
      * (Vault KV fields, keys of an AWS JSON secret), so a reader can put it back with its type. False for strings and for
-     * providers whose values are always text.
+     * providers whose values are always text. A JSON `null` is marked too, with an empty [value] (its text, as before), so
+     * a reader can put it back as `null`; a string is never marked, so an empty marked value is always `null`.
      */
     val jsonValue: Boolean = false,
     /**
@@ -129,6 +130,11 @@ data class SecretScope(
     val environment: String,
     val path: String = "/",
     val recursive: Boolean = false,
+    /**
+     * A pinned version ([cz.xprees.secrets.core.reference.SecretReference.version]), null for the current one. Part of the scope's
+     * identity, so values of another version are cached apart from the current ones. Only for reading: writes refuse it.
+     */
+    val version: String? = null,
 ) {
     init {
         require(projectId.isNotBlank()) { "projectId is blank" }

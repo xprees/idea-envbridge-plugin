@@ -89,7 +89,7 @@ class SecretsService {
         comment: String = "",
         metadata: SecretMetadata? = null,
     ): WriteOutcome {
-        checkWritesAllowed(connection)
+        checkWritesAllowed(connection, scope)
         // Forgotten even after a failure: a write can be half done (the value saved, a note not)
         try {
             val client = client(connection)
@@ -104,7 +104,7 @@ class SecretsService {
      * cached values. Off the EDT.
      */
     fun updateSecret(connection: SecretConnection, scope: SecretScope, key: String, value: SecretValue, comment: String? = null, newKey: String? = null): WriteOutcome {
-        checkWritesAllowed(connection)
+        checkWritesAllowed(connection, scope)
         try {
             return client(connection).updateSecret(scope, key, value, comment, newKey)
         } finally {
@@ -114,7 +114,7 @@ class SecretsService {
 
     /** Moves secrets between folders or environments (see [SecretsClient.moveSecrets]); forgets cached values. Off the EDT. */
     fun moveSecrets(connection: SecretConnection, source: SecretScope, secrets: List<SecretEntry>, destination: SecretScope, overwrite: Boolean): MoveResult {
-        checkWritesAllowed(connection)
+        checkWritesAllowed(connection, source, destination)
         try {
             return client(connection).moveSecrets(source, secrets, destination, overwrite)
         } finally {
@@ -124,7 +124,7 @@ class SecretsService {
 
     /** Copies secrets to another folder or environment (see [SecretsClient.copySecrets]); forgets cached values. Off the EDT. */
     fun copySecrets(connection: SecretConnection, source: SecretScope, secrets: List<SecretEntry>, destination: SecretScope): CopyResult {
-        checkWritesAllowed(connection)
+        checkWritesAllowed(connection, source, destination)
         try {
             return client(connection).copySecrets(source, secrets, destination)
         } finally {
@@ -137,7 +137,7 @@ class SecretsService {
      * failed). Forgets cached values. Off the EDT.
      */
     fun deleteSecrets(connection: SecretConnection, scope: SecretScope, keys: List<String>): Map<String, Result<WriteOutcome>> {
-        checkWritesAllowed(connection)
+        checkWritesAllowed(connection, scope)
         val client = client(connection)
         try {
             return keys.associateWith { key -> runCatching { client.deleteSecret(scope, key) } }
@@ -156,8 +156,17 @@ class SecretsService {
     /** Whether the provider with [providerId] can write and *Read-only* is off. */
     fun writesAllowed(providerId: String): Boolean = writesAllowed && SecretProvider.byId(providerId)?.supportsWrites != false
 
-    /** Every write passes here, so *Read-only* holds whatever UI asked for it. */
-    private fun checkWritesAllowed(connection: SecretConnection) {
+    /**
+     * Every write passes here, so *Read-only* holds whatever UI asked for it. A scope pinned to a version ([SecretScope.version],
+     * from a reference such as `aws-sm://…?versionStage=AWSPREVIOUS`) is never written: writes go to the current version.
+     */
+    private fun checkWritesAllowed(connection: SecretConnection, vararg scopes: SecretScope) {
+        scopes.firstOrNull { it.version != null }?.let {
+            throw SecretProviderException(
+                SecretProviderException.Kind.CONFIGURATION,
+                "${it.environment} is pinned to a version (${it.version}): EnvBridge only reads pinned versions and writes the current one",
+            )
+        }
         if (!writesAllowed) {
             throw SecretProviderException(
                 SecretProviderException.Kind.CONFIGURATION,
@@ -178,7 +187,7 @@ class SecretsService {
      * [SecretsClient.rotateSecret]); forgets cached values. Off the EDT.
      */
     fun rotateSecret(connection: SecretConnection, scope: SecretScope, key: String? = null) {
-        checkWritesAllowed(connection)
+        checkWritesAllowed(connection, scope)
         try {
             if (key == null) client(connection).rotateSecret(scope) else client(connection).rotateSecret(scope, key)
         } finally {
@@ -188,7 +197,7 @@ class SecretsService {
 
     /** Changes a secret's metadata (see [SecretsClient.updateMetadata]) and forgets the connection's cached values. Off the EDT. */
     fun updateMetadata(connection: SecretConnection, scope: SecretScope, key: String, metadata: SecretMetadata): WriteOutcome {
-        checkWritesAllowed(connection)
+        checkWritesAllowed(connection, scope)
         try {
             return client(connection).updateMetadata(scope, key, metadata)
         } finally {

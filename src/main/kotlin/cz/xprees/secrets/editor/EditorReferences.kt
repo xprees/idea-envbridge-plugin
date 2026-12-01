@@ -53,6 +53,8 @@ object EditorReferences {
         if (written.reference != null && !written.reference.scheme.equals(snapshot.scheme, ignoreCase = true)) return null
         val found = written.reference?.let(snapshot::indexed)?.takeIf { it != written.reference }?.let { written.copy(reference = it) } ?: written
         val reference = found.reference
+        // A pinned version (aws-sm://…?versionStage=AWSPREVIOUS): the index knows the current keys only, so unknown, not missing
+        if (reference?.isPinned == true) return Resolved(found, snapshot, null, emptyList(), false)
         // The bound project by its ID, or by its name (1Password references usually name the vault)
         val boundProject = reference?.projectId == null || snapshot.namesProject(reference.projectId)
         // A folder of the bound environment (`?path=`): known from the folder index
