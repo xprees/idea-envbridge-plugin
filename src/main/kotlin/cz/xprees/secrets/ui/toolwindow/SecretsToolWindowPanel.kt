@@ -138,9 +138,10 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         val preview = PreviewAction()
         val compare = CompareAction()
         val runWithEnvironment = ActionManager.getInstance().getAction("cz.xprees.secrets.RunWithEnvironment")
+        val compareEnvFiles = ActionManager.getInstance().getAction("cz.xprees.secrets.CompareEnvFiles")
         // The toolbar keeps what is used all the time; everything else is in the context menu (sign-out also in the settings)
         val toolbarActions = DefaultActionGroup(
-            refresh, newSecret, editSecret, deleteAction, Separator.create(), reveal, Separator.create(), preview, runWithEnvironment, compare,
+            refresh, newSecret, editSecret, deleteAction, Separator.create(), reveal, Separator.create(), preview, runWithEnvironment, compare, compareEnvFiles,
             Separator.create(), ShowAllProjectsAction(), SettingsAction(),
         )
         val copyReference = CopyReferenceAction()

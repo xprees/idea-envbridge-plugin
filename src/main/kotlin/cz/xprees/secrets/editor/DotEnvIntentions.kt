@@ -8,6 +8,7 @@ import cz.xprees.secrets.core.model.SecretOrigin
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopupFactory
@@ -37,12 +38,13 @@ private fun lineAtCaret(editor: Editor?, file: PsiFile?): DotEnvLines.Line? {
     return DotEnvLines.parse(document.text).firstOrNull { range.containsOffset(it.valueRange.startOffset) }
 }
 
-private fun isPlaintext(project: Project, line: DotEnvLines.Line): Boolean =
+/** A plaintext value: not empty, not a reference, and (varlock mode) not a varlock function or interpolation. */
+internal fun isPlaintext(project: Project, line: DotEnvLines.Line): Boolean =
     line.value.isNotBlank() && !LaunchSecretResolver.getInstance(project).hasReferences(mapOf(line.name to line.value)) &&
         !(SecretsAppSettings.getInstance().state.varlockCompatibility && isVarlockValue(line.value))
 
 /** A varlock function value (`infisical()`, `concat(…)`) or interpolation (`${OTHER}`): not a plaintext secret. */
-private fun isVarlockValue(value: String): Boolean = VARLOCK_CALL.matches(value.trim()) || "\${" in value
+internal fun isVarlockValue(value: String): Boolean = VARLOCK_CALL.matches(value.trim()) || "\${" in value
 
 private val VARLOCK_CALL = Regex("""[A-Za-z][A-Za-z0-9_]*\(.*\)""", RegexOption.DOT_MATCHES_ALL)
 
@@ -51,10 +53,15 @@ private val VARLOCK_CALL = Regex("""[A-Za-z][A-Za-z0-9_]*\(.*\)""", RegexOption.
  * is cleared, with the varlock function that reads it (`KEY=infisical()`, see [varlockCall]).
  */
 private fun rebind(project: Project, editor: Editor, name: String, reference: String, keepValue: Boolean) {
-    val call = if (!keepValue && SecretsAppSettings.getInstance().state.varlockCompatibility) varlockCall(editor.document.text, name, reference) else null
     WriteCommandAction.runWriteCommandAction(project, SecretsBundle.message("dotenv.bind.intention.family"), null, {
-        if (call != null) DotEnvLines.setValue(editor.document, name, call) else DotEnvLines.bind(editor.document, name, reference, keepValue)
+        bindToReference(editor.document, name, reference, keepValue)
     })
+}
+
+/** What [rebind] does to [document], for callers that already run a write command (several lines in one undoable change). */
+internal fun bindToReference(document: Document, name: String, reference: String, keepValue: Boolean) {
+    val call = if (!keepValue && SecretsAppSettings.getInstance().state.varlockCompatibility) varlockCall(document.text, name, reference) else null
+    if (call != null) DotEnvLines.setValue(document, name, call) else DotEnvLines.bind(document, name, reference, keepValue)
 }
 
 /**

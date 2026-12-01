@@ -138,6 +138,19 @@
                 description="Pick secrets of the bound folder and add references to them to a run configuration's environment variables">
             <add-to-group group-id="RunMenu" anchor="after" relative-to-action="cz.xprees.secrets.RunWithEnvironment"/>
         </action>
+        <!-- .env files: move every plaintext value to the secret manager; compare the keys of a directory's .env files -->
+        <action id="cz.xprees.secrets.MoveDotEnvToSecretManager" class="cz.xprees.secrets.ui.actions.MoveDotEnvToSecretManagerAction"
+                text="Move File to Secret Manager…"
+                description="Move every plaintext value of this .env file to the secret manager and replace it with a reference">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
+        <action id="cz.xprees.secrets.CompareEnvFiles" class="cz.xprees.secrets.ui.actions.CompareEnvFilesAction"
+                text="Compare .env Files…"
+                description="Compare the keys of the .env files of a directory: present, missing, reference or plaintext (values are never shown)">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
         <!-- Right-click menu of a masked secret hint -->
         <group id="cz.xprees.secrets.InlayMenu">
             <separator/>

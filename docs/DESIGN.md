@@ -17,7 +17,7 @@ Status: agreed plan (grill session, 2026-11-19). Milestones M1–M4 below; this 
 - **Modular**: Infisical is the first implementation of a provider interface, so other secret managers can be added later.
 - IntelliJ Platform **2026.1+**, every IDE (IDEA, WebStorm, PyCharm, GoLand, Rider, DataGrip, …).
 
-Non-goals for v1: deleting secrets, syncing secrets to files. Creating and editing secrets and creating environments are the only writes, always on an explicit user action (*New Secret…*, *Edit Secret…*, *Extract Value to Secret Manager…*, *New Environment…*), through `SecretsClient.createSecret` / `updateSecret` / `createEnvironment`, all guarded by `SecretsService` so the *Read-only* setting holds everywhere (later also moving and deleting secrets and, for AWS Secrets Manager, *Rotate Now…* through `rotateSecret`, guarded the same way).
+Non-goals for v1: deleting secrets, syncing secrets to files. Creating and editing secrets and creating environments are the only writes, always on an explicit user action (*New Secret…*, *Edit Secret…*, *Extract Value to Secret Manager…*, *Move File to Secret Manager…*, *New Environment…*), through `SecretsClient.createSecret` / `updateSecret` / `createEnvironment`, all guarded by `SecretsService` so the *Read-only* setting holds everywhere (later also moving and deleting secrets and, for AWS Secrets Manager, *Rotate Now…* through `rotateSecret`, guarded the same way).
 
 ## Identity and licensing
 
@@ -398,6 +398,22 @@ Kotlin, JavaScript/TypeScript, Python, Go, YAML, Properties, XML, Shell, `.env`,
 - *Run with environment…*: run a configuration once against another environment without editing it.
 - Environment coverage and comparison: which environments define a key, and a keys-only diff of two environments.
 - Personal overrides: Infisical personal overrides are honoured (`includePersonalOverrides`).
+- *Move File to Secret Manager…* (`MoveDotEnvToSecretManagerAction`, `MoveDotEnvDialog`, logic in `editor/DotEnvMove`): the
+  candidates are the file's plaintext lines as *Extract* sees them (`isPlaintext`; no binding comment, not empty), one per key
+  (the last, as a launch reads it), with the value `DotEnv.parse` loads (quotes and escapes resolved). Templates
+  (`DotEnvComparison.isTemplate`: `example`, `sample`, `template`, `dist`, `defaults`, `schema` as a name part) are not offered.
+  The target environment comes from the file name (`DotEnvMove.environmentForFile`, one small function with the built-in aliases,
+  meant to be replaced by a shared alias helper), else the binding's. `plan` compares with the target folder's own secrets
+  (fresh read, no imports, no subfolders): `CREATE`, `OVERWRITE` (unticked by default: an existing value is only replaced on
+  purpose), `SAME` (no write; the line still gets its reference, since the secret already holds that value). `write` goes key by
+  key through `SecretsService.createSecret` / `updateSecret`, so the *Read-only* setting and providers that can't write refuse as
+  everywhere (and `refusal` says so before trying); the production guard asks first. `applyReferences` then rewrites only the
+  lines whose write was applied (not failed, not a change request) with `bindToReference`, the same edit *Extract* makes (binding
+  comment, or a varlock function in varlock mode), using `KeysIndex.Snapshot.reference` and `createdSecretLocation`, all in one
+  `WriteCommandAction` (one undo). Failures are reported by key with the provider's message.
+- *Compare .env Files…* (`CompareEnvFilesAction`, `CompareEnvFilesDialog`, pure model `core/resolve/DotEnvComparison`): keys ×
+  the `.env*` files directly in a directory, each cell `REFERENCE` (with the reference text; a binding comment counts),
+  `PLAINTEXT`, `EMPTY` or `MISSING`. The model never keeps plaintext values. Editor documents are read, so unsaved changes count.
 
 ## env-spec decorators and layered .env files
 
