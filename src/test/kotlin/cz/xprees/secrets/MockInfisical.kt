@@ -50,6 +50,9 @@ class MockInfisical : AutoCloseable {
     @Volatile
     var rotateForbidden = false
 
+    /** Keys whose creation or change is refused (403), wherever they are. */
+    val refusedKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     /** Answer creations with a change request instead of creating the secret. */
     @Volatile
     var requireApproval = false
@@ -98,6 +101,7 @@ class MockInfisical : AutoCloseable {
             val json = com.google.gson.JsonParser.parseString(body).asJsonObject
             val env = json.get("environment").asString
             val path = json.get("secretPath").asString
+            if (key in refusedKeys) return respond(exchange, 403, """{"message":"You are not allowed to create $key"}""")
             if (key in listOf("DB_PASSWORD", "API_KEY") && env == "dev" && path == "/") return respond(exchange, 400, """{"message":"Secret already exist"}""")
             if (requireApproval) return respond(exchange, 200, """{"approval":{"id":"a1","status":"open"}}""")
             json.getAsJsonArray("tagIds")?.let { ids -> tagWrites["$env:$path:$key"] = ids.map { it.asString } }
@@ -128,6 +132,7 @@ class MockInfisical : AutoCloseable {
             val json = com.google.gson.JsonParser.parseString(body).asJsonObject
             val env = json.get("environment").asString
             val path = json.get("secretPath").asString
+            if (key in refusedKeys) return respond(exchange, 403, """{"message":"You are not allowed to edit $key"}""")
             if (key == "MISSING") return respond(exchange, 404, """{"message":"Secret not found"}""")
             if (key == "DB_PASS" && path == "/tagged" && (json.has("secretValue") || json.has("newSecretName"))) {
                 return respond(exchange, 400, """{"message":"Cannot update rotated secret name or value"}""")

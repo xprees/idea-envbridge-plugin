@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Move a `.env` file to the secret manager.** *Move File to Secret Manager…* (editor and project view context menu of a `.env`
+  file, not of templates such as `.env.example`) sends every plaintext value to the bound project: to the environment the file
+  name names (`.env.production` → `prod`; dev↔development, prod↔production, stage↔staging, test↔testing) or else the selected one,
+  both environment and folder changeable. A preview lists each key as create, overwrite (only when ticked) or skip (same value,
+  or unticked), values masked unless shown. Moved lines get a reference as *Extract Value to Secret Manager…* writes it, in one
+  undoable change; keys whose write failed keep their value and are reported. Respects *Read-only* and asks before production
+- **Compare `.env` files.** *Compare .env Files…* (context menu of `.env` files and directories, and next to *Compare
+  Environments…* in the Secrets tool window) shows the keys of a directory's `.env*` files side by side: present as a
+  reference (shown) or as plaintext (never shown), empty, or missing; templates are included and marked
 - **AWS: read an older version of a secret.** `aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS` reads the version with
   that staging label, `?versionId=<id>` one version by its ID (not both at once). The default stays `AWSCURRENT`. Such references
   only read: EnvBridge never writes a pinned version, caches it apart from the current one, and editor hints don't report its
