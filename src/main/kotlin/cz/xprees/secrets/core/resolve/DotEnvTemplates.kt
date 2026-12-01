@@ -16,8 +16,25 @@ import cz.xprees.secrets.core.envspec.EnvSpecValue
  * Pure text logic, unit tested without the IDE.
  */
 object DotEnvTemplates {
-    /** The words that make a `.env` file a template. */
+    /**
+     * The words that make a `.env` file a template. The one definition of template names: [isTemplate],
+     * [cz.xprees.secrets.core.envspec.EnvFileNames] (never an environment), [DotEnvComparison] and the move action use it.
+     */
     val SUFFIXES = listOf("example", "sample", "template", "dist")
+
+    /**
+     * Committed **defaults files** that aren't templates: `.env.schema` (varlock's schema, the lowest layer) and `.env.defaults`
+     * (dotenv-flow's lowest layer). Launches read them (they hold real default values), so they are not templates; they belong to
+     * no environment either, so they are never moved to the secret manager as an environment's values and are listed with the
+     * templates when comparing `.env` files.
+     */
+    val DEFAULTS_SUFFIXES = listOf("schema", "defaults")
+
+    /** Whether [fileName] is a defaults file ([DEFAULTS_SUFFIXES]): `.env.schema`, `.env.defaults` (also `schema.env`, `defaults.env`). */
+    fun isDefaults(fileName: String): Boolean {
+        val name = fileName.lowercase()
+        return DEFAULTS_SUFFIXES.any { name == ".env.$it" || name == "$it.env" }
+    }
 
     /** The template names looked for in a directory, in order of preference (the first one is created when none exists). */
     val NAMES: List<String> = SUFFIXES.map { ".env.$it" } + SUFFIXES.map { "$it.env" }

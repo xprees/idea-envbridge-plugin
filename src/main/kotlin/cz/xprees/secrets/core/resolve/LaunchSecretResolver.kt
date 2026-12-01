@@ -32,20 +32,29 @@ class LaunchSecretResolver(private val project: Project) {
      * credential store access: never on the EDT.
      *
      * @param environment an environment for this launch only ("Run with environment…"), winning over the binding
+     * @param variableEnvironments variable -> the environment its reference reads when it names none (the environment of the
+     *   `.env.<environment>` file it came from, [cz.xprees.secrets.run.EnvFileReferences.Prepared.variableEnvironments]); wins
+     *   over [environment], as an explicit `?env=` would
      *
      * @throws SecretProviderException listing every problem (fail closed)
      */
-    fun resolve(plan: EnvResolution.Plan, fresh: Boolean = true, environment: String? = null): EnvResolution.Result {
+    fun resolve(
+        plan: EnvResolution.Plan,
+        fresh: Boolean = true,
+        environment: String? = null,
+        variableEnvironments: Map<String, String> = emptyMap(),
+    ): EnvResolution.Result {
         val bindings = SecretBindingService.getInstance(project)
         // "Run with environment…" wins over ENVBRIDGE_ENVIRONMENT (or INFISICAL_ENVIRONMENT) on the configuration
         val environmentOverride = environment ?: SecretBindingService.environmentOverride(plan.explicit)
         val service = SecretsService.getInstance()
         fun providerOf(reference: SecretReference) = SecretProvider.byScheme(reference.scheme)
             ?: throw SecretProviderException(Kind.CONFIGURATION, "Unknown reference scheme ${reference.scheme}://")
-        fun bindingOf(reference: SecretReference) = bindings.binding(providerOf(reference), environmentOverride, reference.connectionId)
+        fun bindingOf(reference: SecretReference, variable: String? = null) =
+            bindings.binding(providerOf(reference), variable?.let(variableEnvironments::get) ?: environmentOverride, reference.connectionId)
         checkBoundProject(plan.allReferences, bindings, ::providerOf)
-        fun defaultsOf(reference: SecretReference): SecretReference.Defaults {
-            val binding = bindingOf(reference)
+        fun defaultsOf(reference: SecretReference, variable: String? = null): SecretReference.Defaults {
+            val binding = bindingOf(reference, variable)
             val defaults = if (reference.projectId != null) {
                 SecretReference.Defaults(reference.projectId, binding.environment, binding.path)
             } else {
@@ -55,13 +64,15 @@ class LaunchSecretResolver(private val project: Project) {
             return providerOf(reference).referenceDefaults(binding.connection, reference, defaults)
         }
         // Providers that read several secrets per request (AWS BatchGetSecretValue) get every scope of the launch up front
-        plan.allReferences
-            .mapNotNull { reference -> runCatching { bindingOf(reference).connection to reference.scope(defaultsOf(reference)) }.getOrNull() }
+        val variables = plan.scopes.map { it.variable to it.reference } + plan.references.map { (name, reference) -> name to reference }
+        variables
+            .mapNotNull { (name, reference) -> runCatching { bindingOf(reference).connection to reference.scope(defaultsOf(reference, name)) }.getOrNull() }
             .groupBy({ it.first }, { it.second })
-            .forEach { (connection, scopes) -> service.prefetch(connection, scopes, fresh) }
+            .forEach { (connection, scopes) -> service.prefetch(connection, scopes.distinct(), fresh) }
         val result = EnvResolution.resolve(
             plan,
-            defaults = ::defaultsOf,
+            defaults = { defaultsOf(it) },
+            variableDefaults = if (variableEnvironments.isEmpty()) null else { name, reference -> defaultsOf(reference, name) },
             fetch = { reference, scope -> service.secrets(bindingOf(reference).connection, scope, fresh) },
             suggest = { reference, scope -> suggestion(reference, scope, bindingOf(reference).connection) },
         )

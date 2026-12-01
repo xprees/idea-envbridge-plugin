@@ -4,16 +4,22 @@ import com.intellij.execution.EnvFilesOptions
 import com.intellij.execution.configurations.RunConfiguration
 import com.intellij.execution.configurations.RunProfile
 import cz.xprees.secrets.SecretsBundle
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.project.Project
+import cz.xprees.secrets.core.envspec.EnvFileNames
 import cz.xprees.secrets.core.envspec.EnvSpecDecorator
 import cz.xprees.secrets.core.envspec.EnvSpecFile
 import cz.xprees.secrets.core.envspec.EnvSpecLayers
 import cz.xprees.secrets.core.envspec.EnvSpecParser
 import cz.xprees.secrets.core.envspec.EnvSpecValue
 import cz.xprees.secrets.core.provider.SecretProvider
+import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.resolve.DotEnv
 import cz.xprees.secrets.core.resolve.DotEnvTemplates
+import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 import cz.xprees.secrets.core.resolve.SecretBindingService
+import cz.xprees.secrets.core.resolve.SecretsService
 import cz.xprees.secrets.core.settings.ProjectSecretsSettings
 import cz.xprees.secrets.core.settings.SecretsAppSettings
 import cz.xprees.secrets.core.varlock.DEFAULT_INSTANCE
@@ -40,10 +46,15 @@ import java.util.concurrent.ConcurrentHashMap
  *   directory by themselves, see [EnvPatcher.dotenvDirectory]): only its references are resolved and passed as process
  *   variables, which those tools keep over the file. Its other lines stay the program's business.
  * - **Layered files** (setting *Layered .env files*, off by default): `.env.schema` < `.env` < `.env.local` < `.env.[env]` <
- *   `.env.[env].local`, `[env]` being the launch's environment ([layerEnvironment]). They replace the program's own pair, and an
- *   attached file named `.env` brings its layered siblings along. EnvBridge then reads them itself and passes **all** their
- *   variables (an attached file is detached from the copy). `.env.schema` contributes only static values (defaults); its
- *   undefined items (`KEY=`) and function calls are not passed on.
+ *   `.env.[env].local`, `[env]` being the launch's environment ([layerEnvironment]) and its other names ([EnvFileNames]: built-in
+ *   aliases such as `dev`/`development` or the project's table; [layerNames] gives the order). They replace the program's own
+ *   pair, and an attached file named `.env` brings its layered siblings along. EnvBridge then reads them itself and passes
+ *   **all** their variables (an attached file is detached from the copy). `.env.schema` contributes only static values
+ *   (defaults); its undefined items (`KEY=`) and function calls are not passed on.
+ * - **Environment from the file name**: a reference without an environment read from `.env.<x>` / `.env.<x>.local`, where `<x>`
+ *   names an environment of the bound project ([EnvFileNames.environmentFor], e.g. `.env.production` -> `prod`), reads that
+ *   environment ([Prepared.variableEnvironments]), like an explicit `?env=`. Files without an environment part keep following
+ *   the launch's environment.
  * - **env-spec decorators** (setting on by default, see [EnvSpecLayers]): the decorators of all these files (and of a
  *   `.env.schema` next to them, layered or not) are merged into [Prepared.spec] for the launch checks.
  * - **varlock compatibility mode** (setting `varlockCompatibility`, off by default): the files are always layered, the
@@ -70,14 +81,51 @@ object EnvFileReferences {
     private val SAFE_ENVIRONMENT = Regex("""[A-Za-z0-9_][A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*""")
 
     /**
-     * The layered file names, lowest precedence first; without an environment only the first three. An environment named like a
-     * template word (`example`, `sample`, `template`, `dist`) adds no files: `.env.example` and the like are never read at launch.
+     * The layered file names, lowest precedence first; without an environment only the first three. All file suffixes of the
+     * environment count ([EnvFileNames.suffixesFor]: its own name, then its aliases or the project's table row): every shared
+     * file below every `.local` one, and within each group the preferred suffix (the environment's own name) last, so it wins.
+     * For `dev`: `.env.schema` < `.env` < `.env.local` < `.env.development` < `.env.dev` < `.env.development.local` < `.env.dev.local`.
+     * An environment named like a template word (`example`, `sample`, `template`, `dist`) adds no files ([EnvFileNames.isValidSuffix]):
+     * `.env.example` and the like are never read at launch.
      */
-    fun layerNames(environment: String?): List<String> {
-        val env = environment?.takeIf {
-            SAFE_ENVIRONMENT.matches(it) && it != "local" && it != "schema" && !DotEnvTemplates.isTemplate(".env.$it")
+    fun layerNames(environment: String?, names: EnvFileNames = EnvFileNames.DEFAULT): List<String> {
+        val suffixes = environment?.takeIf { SAFE_ENVIRONMENT.matches(it) }?.let(names::suffixesFor).orEmpty().reversed()
+        return listOf(SCHEMA_NAME, ".env", ".env.local") + suffixes.map { ".env.$it" } + suffixes.map { ".env.$it.local" }
+    }
+
+    /** The project's mapping of environments to file names (the built-in aliases without a project). */
+    fun fileNames(profile: RunProfile): EnvFileNames =
+        (profile as? RunConfiguration)?.project?.let { runCatching { ProjectSecretsSettings.getInstance(it).envFileNames() }.getOrNull() }
+            ?: EnvFileNames.DEFAULT
+
+    /**
+     * The environments of the bound project, for mapping file names to environments: the editor's keys index when loaded, else
+     * (off the EDT only) the project listing through the secrets cache. Empty when unknown.
+     */
+    fun knownEnvironments(project: Project): List<String> {
+        KeysIndex.getInstance(project).current()?.let { return it.environmentNames }
+        if (ApplicationManager.getApplication().isDispatchThread) return emptyList()
+        val bindings = SecretBindingService.getInstance(project)
+        val binding = runCatching { bindings.boundProvider()?.let(bindings::bindingOrNull) }.getOrNull() ?: return emptyList()
+        val projectId = binding.projectId ?: return emptyList()
+        return runCatching { SecretsService.getInstance().projects(binding.connection).firstOrNull { it.id == projectId }?.environments?.map { it.slug } }
+            .getOrNull().orEmpty()
+    }
+
+    /**
+     * The environments env files stand for by their names ([EnvFileNames.environmentFor]); the bound project's environments are
+     * looked up once, and only for a file whose name has an environment part.
+     */
+    private class FileEnvironments(private val profile: RunProfile) {
+        private val names = fileNames(profile)
+        private val known: List<String> by lazy { (profile as? RunConfiguration)?.project?.let(::knownEnvironments).orEmpty() }
+        private val cache = HashMap<Path, String?>()
+
+        fun of(file: Path?): String? {
+            val name = file?.fileName?.toString() ?: return null
+            if (EnvFileNames.suffixOf(name) == null) return null
+            return cache.getOrPut(file) { names.environmentFor(name, known) }
         }
-        return listOfNotNull(SCHEMA_NAME, ".env", ".env.local", env?.let { ".env.$it" }, env?.let { ".env.$it.local" })
     }
 
     private data class Cached(val modified: Long, val size: Long, val variables: Map<String, String>, val spec: EnvSpecFile, val text: String)
@@ -114,7 +162,7 @@ object EnvFileReferences {
         if (layeredFor == null) return attached
         return attached.flatMap { file ->
             if (file.fileName?.toString() != ".env") return@flatMap listOf(file)
-            layerNames(layeredFor.ifEmpty { null }).map { file.resolveSibling(it) }.filter { it == file || Files.isRegularFile(it) }
+            layerNames(layeredFor.ifEmpty { null }, fileNames(profile)).map { file.resolveSibling(it) }.filter { it == file || Files.isRegularFile(it) }
         }.distinct()
     }
 
@@ -125,7 +173,7 @@ object EnvFileReferences {
     fun dotenvFiles(profile: RunProfile, layeredFor: String? = null): List<Path> {
         val directory = dotenvDirectory(profile) ?: return emptyList()
         val attached = files(profile, layeredFor).toSet()
-        val names = if (layeredFor != null) layerNames(layeredFor.ifEmpty { null }) else DOTENV_NAMES
+        val names = if (layeredFor != null) layerNames(layeredFor.ifEmpty { null }, fileNames(profile)) else DOTENV_NAMES
         return names.map { directory.resolve(it).normalize() }.filter { it !in attached && Files.isRegularFile(it) }
     }
 
@@ -139,6 +187,13 @@ object EnvFileReferences {
     fun variables(files: List<Path>): LinkedHashMap<String, String> {
         val result = LinkedHashMap<String, String>()
         for (file in files) result.putAll(read(file)?.variables.orEmpty())
+        return result
+    }
+
+    /** Per variable of [files], the file its value comes from (the last one that defines it). */
+    private fun origins(files: List<Path>): Map<String, Path> {
+        val result = HashMap<String, Path>()
+        for (file in files) read(file)?.variables?.keys?.forEach { result[it] = file }
         return result
     }
 
@@ -170,6 +225,8 @@ object EnvFileReferences {
      * @property fileValues every variable of every file read (references unresolved), for the checks
      * @property environment the environment used for the layered files and `forEnv(…)`, if any
      * @property varlock the varlock values to resolve after the references (varlock compatibility mode), or null
+     * @property variableEnvironments variable -> the environment its reference reads because of the name of the file it came
+     *   from (`.env.production` -> `prod`), for [LaunchSecretResolver.resolve]; a reference naming an environment keeps its own
      */
     class Prepared(
         val envs: Map<String, String>,
@@ -180,6 +237,7 @@ object EnvFileReferences {
         val varlock: VarlockPlan? = null,
         /** Required keys of the templates next to the run's `.env` files ([templateKeys]): key -> the template's file name. */
         val templateRequired: Map<String, String> = emptyMap(),
+        val variableEnvironments: Map<String, String> = emptyMap(),
     ) {
         /**
          * Checks the launch's final environment: the files' values overlaid with [resolved] (resolved references and values set
@@ -219,8 +277,17 @@ object EnvFileReferences {
         val fileValues = LinkedHashMap(dotenv).apply { putAll(attached) }
         val templates = templateKeys(profile, attachedFiles)
         if (result.isEmpty()) return Prepared(configured, false, spec, fileValues, environment, templateRequired = templates)
+        // References from .env.<environment> files read that environment
+        val fileEnvironments = FileEnvironments(profile)
+        val attachedOrigins = if (useFiles) origins(attachedFiles) else emptyMap()
+        val dotenvOrigins = origins(dotenvFiles)
+        val variableEnvironments = LinkedHashMap<String, String>()
+        for ((name, value) in result) {
+            if (name in configured || !resolver.hasReferences(mapOf(name to value))) continue
+            fileEnvironments.of(attachedOrigins[name] ?: dotenvOrigins[name])?.let { variableEnvironments[name] = it }
+        }
         result.putAll(configured)
-        return Prepared(result, useFiles, spec, fileValues, environment, templateRequired = templates)
+        return Prepared(result, useFiles, spec, fileValues, environment, templateRequired = templates, variableEnvironments = variableEnvironments)
     }
 
     /**
@@ -325,6 +392,8 @@ object EnvFileReferences {
         }
 
         val schemes = SecretProvider.all().map { it.referenceScheme }
+        val fileEnvironments = FileEnvironments(profile)
+        val variableEnvironments = LinkedHashMap<String, String>()
         val envs = LinkedHashMap<String, String>()
         val fileValues = LinkedHashMap<String, String>()
         val definitions = LinkedHashMap<String, VarlockExpr>()
@@ -338,6 +407,10 @@ object EnvFileReferences {
                 is VarlockExpr.Text -> {
                     envs[key] = expr.value
                     fileValues[key] = expr.value
+                    // An EnvBridge reference in .env.<environment> reads that environment (varlock functions keep varlock's)
+                    if (schemes.any { SecretReference.looksLikeReference(expr.value, it) }) {
+                        fileEnvironments.of(definition.location.file)?.let { variableEnvironments[key] = it }
+                    }
                 }
                 else -> definitions[key] = expr
             }
@@ -349,7 +422,7 @@ object EnvFileReferences {
         val specs = if (settings.envSpecDecorators) layers.map { it.spec } else emptyList()
         val spec = EnvSpecLayers.of(specs, environment, EnvSpecLayers.Defaults.VARLOCK, always = settings.envSpecDecorators)
         val attachedFiles = files(profile, environment.orEmpty())
-        return Prepared(envs, attachedFiles.isNotEmpty(), spec, fileValues, environment, plan, templateKeys(profile, attachedFiles))
+        return Prepared(envs, attachedFiles.isNotEmpty(), spec, fileValues, environment, plan, templateKeys(profile, attachedFiles), variableEnvironments)
     }
 
     /**

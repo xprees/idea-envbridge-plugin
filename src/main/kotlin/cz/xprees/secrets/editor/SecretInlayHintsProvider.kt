@@ -16,7 +16,6 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.psi.PsiFile
 import cz.xprees.secrets.core.model.SecretValue
 import cz.xprees.secrets.core.resolve.EnvReferences
-import cz.xprees.secrets.core.resolve.KeysIndex
 
 /**
  * A masked hint after each secret: `dev ••••••` (the environment the value comes from). The value itself never appears;
@@ -24,7 +23,7 @@ import cz.xprees.secrets.core.resolve.KeysIndex
  */
 class SecretInlayHintsProvider : InlayHintsProvider {
     override fun createCollector(file: PsiFile, editor: Editor): InlayHintsCollector? {
-        val snapshot = KeysIndex.getInstance(file.project).current() ?: return null
+        val snapshot = EditorReferences.snapshot(file) ?: return null
         return object : OwnBypassCollector {
             override fun collectHintsForFile(file: PsiFile, sink: InlayTreeSink) {
                 // In .env files a reference (or binding comment) stands for a value, so it gets the shadow value too
@@ -38,12 +37,12 @@ class SecretInlayHintsProvider : InlayHintsProvider {
                     val found = resolved.found
                     // Environment, and the folder when it isn't the root, so same-named keys of two folders can't be mixed up
                     val folder = found.reference?.path?.let(cz.xprees.secrets.core.model.SecretScope::normalizePath) ?: "/"
-                    val environment = (found.reference?.environment ?: snapshot.boundEnvironment) + if (folder == "/") "" else ":$folder"
+                    val environment = (found.reference?.environment ?: resolved.snapshot.boundEnvironment) + if (folder == "/") "" else ":$folder"
                     // A click opens the secret in the Secrets tool window
-                    val click = SecretLocation.of(file.project, found.name, found.reference)
+                    val click = SecretLocation.of(file.project, found.name, resolved.target)
                         ?.let { InlayActionData(StringInlayActionPayload(it.encode()), ShowSecretInToolWindow.HANDLER_ID) }
                     // The right-click menu (Preview Value, Copy Value) reads which secret the hint is for; names only, never the value
-                    val secret = InlayPayload(SecretInlayMenu.PAYLOAD, StringInlayActionPayload(SecretInlayMenu.encode(found.name, found.reference?.environment, folder)))
+                    val secret = InlayPayload(SecretInlayMenu.PAYLOAD, StringInlayActionPayload(SecretInlayMenu.encode(found.name, resolved.target?.environment, folder)))
                     sink.addPresentation(InlineInlayPosition(found.end, true), listOf(secret), SecretsBundle.message("inlay.click.tooltip"), HintFormat.default) {
                         text("$environment ${SecretValue.MASK}", click)
                     }

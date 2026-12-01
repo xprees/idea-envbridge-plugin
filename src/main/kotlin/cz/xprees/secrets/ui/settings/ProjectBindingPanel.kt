@@ -15,6 +15,7 @@ import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.util.ui.JBUI
 import cz.xprees.secrets.SecretsBundle
+import cz.xprees.secrets.core.envspec.EnvFileNames
 import cz.xprees.secrets.core.model.ProviderProject
 import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.model.SecretScope
@@ -59,6 +60,26 @@ internal class ProjectBindingPanel(private val project: Project) {
     private val folderCombo = ComboBox<String>().apply { isEditable = true }
     @org.jetbrains.annotations.VisibleForTesting
     internal val productionField = JBTextField()
+
+    /** One row of the environment -> `.env.[suffix]` table, as typed (validated on apply). */
+    internal class FileSuffixRow(var environment: String = "", var suffixes: String = "")
+
+    private fun suffixColumn(name: String, get: (FileSuffixRow) -> String, set: (FileSuffixRow, String) -> Unit) =
+        object : com.intellij.util.ui.ColumnInfo<FileSuffixRow, String>(name) {
+            override fun valueOf(item: FileSuffixRow): String = get(item)
+            override fun isCellEditable(item: FileSuffixRow): Boolean = true
+            override fun setValue(item: FileSuffixRow, value: String?) = set(item, value.orEmpty().trim())
+        }
+
+    @org.jetbrains.annotations.VisibleForTesting
+    internal val fileSuffixModel = com.intellij.util.ui.ListTableModel<FileSuffixRow>(
+        suffixColumn(SecretsBundle.message("settings.binding.files.environment"), { it.environment }, { row, value -> row.environment = value }),
+        suffixColumn(SecretsBundle.message("settings.binding.files.suffixes"), { it.suffixes }, { row, value -> row.suffixes = value }),
+    )
+    private val fileSuffixTable = com.intellij.ui.table.JBTable(fileSuffixModel).apply {
+        emptyText.text = SecretsBundle.message("settings.binding.files.empty")
+        setShowGrid(false)
+    }
     private val status = JBLabel().apply {
         setAllowAutoWrapping(true)
         setCopyable(true)
@@ -95,6 +116,25 @@ internal class ProjectBindingPanel(private val project: Project) {
             cell(productionField).align(AlignX.FILL).resizableColumn()
             button(SecretsBundle.message("settings.binding.production.choose")) { chooseProduction(it.source as JComponent) }
         }.rowComment(SecretsBundle.message("settings.binding.production.comment"))
+        row {
+            val decorated = com.intellij.ui.ToolbarDecorator.createDecorator(fileSuffixTable)
+                .setAddAction {
+                    fileSuffixTable.cellEditor?.stopCellEditing()
+                    fileSuffixModel.addRow(FileSuffixRow())
+                    val row = fileSuffixModel.rowCount - 1
+                    fileSuffixTable.selectionModel.setSelectionInterval(row, row)
+                    fileSuffixTable.editCellAt(row, 0)
+                }
+                .setRemoveAction {
+                    fileSuffixTable.cellEditor?.cancelCellEditing()
+                    fileSuffixTable.selectedRows.sortedDescending().forEach(fileSuffixModel::removeRow)
+                }
+                .disableUpDownActions()
+                .setPreferredSize(JBUI.size(480, 90))
+                .createPanel()
+            cell(decorated).align(AlignX.FILL).resizableColumn()
+                .label(SecretsBundle.message("settings.binding.files"), com.intellij.ui.dsl.builder.LabelPosition.TOP)
+        }.rowComment(SecretsBundle.message("settings.binding.files.comment"))
         row {
             checkBox(SecretsBundle.message("settings.binding.project.file.short"))
                 .bindSelected({ settings.state.useProjectFile }, { value -> settings.update { useProjectFile = value } })
@@ -137,6 +177,8 @@ internal class ProjectBindingPanel(private val project: Project) {
             folderCombo.addItem("/")
             folderCombo.selectedItem = state.path ?: "/"
             productionField.text = state.productionEnvironments.orEmpty()
+            fileSuffixTable.cellEditor?.cancelCellEditing()
+            fileSuffixModel.items = EnvFileNames.rows(state.envFileSuffixes).map { (environment, suffixes) -> FileSuffixRow(environment, suffixes.joinToString(", ")) }
         } finally {
             updating--
         }
@@ -152,18 +194,38 @@ internal class ProjectBindingPanel(private val project: Project) {
         if (!state.connectionId.isNullOrBlank() && connection == null) return selectedConnection() != null
         return selectedConnection()?.id != connection?.id || selectedProjectId() != state.projectId ||
             selectedEnvironment() != state.environment || selectedPath() != state.path ||
-            selectedProduction() != state.productionEnvironments.orEmpty()
+            selectedProduction() != state.productionEnvironments.orEmpty() ||
+            selectedFileSuffixes() != normalizeFileSuffixes(EnvFileNames.rows(state.envFileSuffixes))
     }
 
+    /** @throws com.intellij.openapi.options.ConfigurationException when a row of the file name table can't be used */
     fun apply() {
+        fileSuffixTable.cellEditor?.stopCellEditing()
+        val problems = EnvFileNames.problems(fileSuffixRows())
+        if (problems.isNotEmpty()) {
+            throw com.intellij.openapi.options.ConfigurationException(
+                problems.joinToString("\n"), SecretsBundle.message("settings.binding.files.invalid"),
+            )
+        }
         settings.update {
             connectionId = selectedConnection()?.id
             projectId = selectedProjectId()
             environment = selectedEnvironment()
             path = selectedPath()
             productionEnvironments = selectedProduction().ifEmpty { null }
+            envFileSuffixes = selectedFileSuffixes().ifEmpty { null }
         }
     }
+
+    /** The table's rows (environment, suffixes) as typed, empty rows left out. */
+    private fun fileSuffixRows(): List<Pair<String, List<String>>> =
+        fileSuffixModel.items.map { row -> row.environment.trim() to row.suffixes.split(',', ' ', ';').map(String::trim).filter(String::isNotEmpty) }
+            .filter { (environment, suffixes) -> environment.isNotEmpty() || suffixes.isNotEmpty() }
+
+    private fun selectedFileSuffixes(): String = normalizeFileSuffixes(fileSuffixRows())
+
+    private fun normalizeFileSuffixes(rows: List<Pair<String, List<String>>>): String =
+        rows.joinToString("\n") { (environment, suffixes) -> "$environment = ${suffixes.joinToString(", ")}" }
 
     private fun selectedProduction(): String = ProjectSecretsSettings.parseEnvironments(productionField.text).joinToString(", ")
 

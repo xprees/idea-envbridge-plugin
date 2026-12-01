@@ -18,7 +18,6 @@ import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.resolve.DotEnv
 import cz.xprees.secrets.core.resolve.DotEnvTemplates
-import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 
 /**
@@ -32,7 +31,7 @@ class DotEnvPlaintextSecretInspection : LocalInspectionTool() {
     override fun buildVisitor(holder: ProblemsHolder, isOnTheFly: Boolean): PsiElementVisitor {
         // Templates (.env.example, …) hold no real values and are committed on purpose: nothing to bind there
         if (!DotEnvLines.isSecretsFile(holder.file.name)) return PsiElementVisitor.EMPTY_VISITOR
-        val snapshot = KeysIndex.getInstance(holder.project).current() ?: return PsiElementVisitor.EMPTY_VISITOR
+        val snapshot = EditorReferences.snapshot(holder.file) ?: return PsiElementVisitor.EMPTY_VISITOR
         val keys = snapshot.boundKeys.keys
         if (keys.isEmpty()) return PsiElementVisitor.EMPTY_VISITOR
         val resolver = LaunchSecretResolver.getInstance(holder.project)
@@ -88,7 +87,7 @@ class DotEnvBindIntention : IntentionAction {
 
     private fun target(project: Project, editor: Editor?, file: PsiFile?): Pair<DotEnvLines.Line, String>? {
         if (editor == null || file == null || !DotEnvLines.isSecretsFile(file.name)) return null
-        val snapshot = KeysIndex.getInstance(project).current() ?: return null
+        val snapshot = EditorReferences.snapshot(file) ?: return null
         val document = editor.document
         val lineNumber = document.getLineNumber(editor.caretModel.offset)
         val lineRange = TextRange(document.getLineStartOffset(lineNumber), document.getLineEndOffset(lineNumber))

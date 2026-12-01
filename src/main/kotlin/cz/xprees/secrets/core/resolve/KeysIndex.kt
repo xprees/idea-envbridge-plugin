@@ -69,7 +69,27 @@ class KeysIndex(private val project: Project) : Disposable {
         val folderAliases: Map<String, String> = emptyMap(),
         /** The bound connection, for [indexed]. */
         val connection: SecretConnection? = null,
+        /**
+         * The snapshot of the selected environment this one was made from by [forEnvironment] (the editor in a `.env.<environment>`
+         * file), or null for the index's own snapshot.
+         */
+        val selected: Snapshot? = null,
     ) {
+        /**
+         * This snapshot as seen from a file whose references read [environment] by default (`.env.production`): bare references
+         * fall back to [environment] and new references are written relative to it. Only the root keys of other environments are
+         * indexed, so folders are unknown there (not missing); an environment that isn't indexed knows no keys
+         * ([isBoundIndexed] false).
+         */
+        fun forEnvironment(environment: String): Snapshot {
+            val base = selected ?: this
+            if (environment == base.boundEnvironment) return base
+            return base.copy(boundEnvironment = environment, folders = emptyMap(), folderAliases = emptyMap(), selected = base)
+        }
+
+        /** Whether [boundEnvironment]'s keys are known (always for the index's own snapshot, as before). */
+        val isBoundIndexed: Boolean get() = selected == null || boundEnvironment in environments
+
         /** Whether a reference naming the project [written] reads the bound one: its ID, or its name where unambiguous. */
         fun namesProject(written: String): Boolean =
             written == projectId || written in projectAliases || (namesIgnoreCase && written.lowercase() in projectAliases)

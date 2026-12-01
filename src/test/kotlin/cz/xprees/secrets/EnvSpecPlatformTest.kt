@@ -14,6 +14,7 @@ import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import cz.xprees.secrets.core.auth.CredentialVault
 import cz.xprees.secrets.core.model.SecretConnection
+import cz.xprees.secrets.core.resolve.EnvResolution
 import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 import cz.xprees.secrets.core.resolve.SecretsService
@@ -64,6 +65,7 @@ class EnvSpecPlatformTest : BasePlatformTestCase() {
             app.envSpecDecorators = true
             app.layeredEnvFiles = false
             app.varlockCompatibility = false
+            ProjectSecretsSettings.getInstance(project).update { envFileSuffixes = null }
             CredentialVault.removeAll(connection.id, listOf(InfisicalAuthMethods.OPTION_CLIENT_SECRET))
             SecretsAppSettings.getInstance().setConnections(emptyList())
             mock.close()
@@ -86,10 +88,15 @@ class EnvSpecPlatformTest : BasePlatformTestCase() {
     }
 
     private fun outcome(configuration: NpmRunConfiguration, configured: Map<String, String> = emptyMap(), override: String? = null): Pair<EnvFileReferences.Prepared, LaunchChecks.Outcome> {
+        val (prepared, resolved) = resolved(configuration, configured, override)
+        return prepared to LaunchChecks.apply(prepared, resolved, configured)
+    }
+
+    /** What the runner does: read the files, then resolve with the launch's environment and the files' environments. */
+    private fun resolved(configuration: NpmRunConfiguration, configured: Map<String, String> = emptyMap(), override: String? = null): Pair<EnvFileReferences.Prepared, EnvResolution.Result> {
         val resolver = LaunchSecretResolver.getInstance(project)
         val prepared = EnvFileReferences.prepare(configuration, configured, resolver, override)
-        val resolved = resolver.resolve(resolver.plan(prepared.envs), environment = override)
-        return prepared to LaunchChecks.apply(prepared, resolved, configured)
+        return prepared to resolver.resolve(resolver.plan(prepared.envs), environment = override, variableEnvironments = prepared.variableEnvironments)
     }
 
     private val decorated = """
@@ -258,7 +265,70 @@ class EnvSpecPlatformTest : BasePlatformTestCase() {
         // infer: API_URL has a value in the schema, so it is required; .env empties it
         assertThat(outcome.missingRequired).containsExactly("API_URL")
         assertThat(EnvFileReferences.layerNames("../../etc")).containsExactly(".env.schema", ".env", ".env.local")
-        assertThat(EnvFileReferences.layerNames("staging")).containsExactly(".env.schema", ".env", ".env.local", ".env.staging", ".env.staging.local")
+        assertThat(EnvFileReferences.layerNames("staging"))
+            .containsExactly(".env.schema", ".env", ".env.local", ".env.stage", ".env.staging", ".env.stage.local", ".env.staging.local")
+        assertThat(EnvFileReferences.layerNames("qa")).containsExactly(".env.schema", ".env", ".env.local", ".env.qa", ".env.qa.local")
+        assertThat(EnvFileReferences.layerNames("local")).containsExactly(".env.schema", ".env", ".env.local")
+    }
+
+    fun `test layered files read the environment's other names, its own name winning`() {
+        app.layeredEnvFiles = true
+        val dir = Files.createTempDirectory("envspec-aliases")
+        Files.writeString(dir.resolve(".env"), "A=base\n")
+        Files.writeString(dir.resolve(".env.development"), "A=development\nB=development\nC=development\nD=development\n")
+        Files.writeString(dir.resolve(".env.dev"), "A=dev\n")
+        Files.writeString(dir.resolve(".env.development.local"), "B=development-local\nC=development-local\n")
+        Files.writeString(dir.resolve(".env.dev.local"), "C=dev-local\n")
+        Files.writeString(dir.resolve(".env.production"), "P=production\nSECRET=infisical://DB_PASSWORD\n")
+        val configuration = npm(packageDir = dir)
+
+        assertThat(EnvFileReferences.dotenvFiles(configuration, "dev").map { it.fileName.toString() })
+            .containsExactly(".env", ".env.development", ".env.dev", ".env.development.local", ".env.dev.local")
+        // Shared files below .local ones; within each, the exact name wins
+        assertThat(outcome(configuration).second.environment)
+            .containsEntry("A", "dev").containsEntry("B", "development-local").containsEntry("C", "dev-local").containsEntry("D", "development")
+            .doesNotContainKey("P")
+
+        // Environment prod reads .env.production
+        val prod = outcome(configuration, mapOf("ENVBRIDGE_ENVIRONMENT" to "prod")).second.environment
+        assertThat(prod).containsEntry("P", "production").containsEntry("SECRET", "prod-pass").containsEntry("A", "base")
+
+        // The project's table replaces the aliases of dev
+        ProjectSecretsSettings.getInstance(project).update { envFileSuffixes = "dev = develop" }
+        Files.writeString(dir.resolve(".env.develop"), "A=develop\nE=develop\n")
+        assertThat(EnvFileReferences.dotenvFiles(configuration, "dev").map { it.fileName.toString() })
+            .containsExactly(".env", ".env.develop", ".env.dev", ".env.dev.local")
+        assertThat(outcome(configuration).second.environment).containsEntry("A", "dev").containsEntry("E", "develop").doesNotContainKeys("B", "D")
+    }
+
+    fun `test references in a file named after an environment read that environment`() {
+        val dir = Files.createTempDirectory("envspec-file-env")
+        Files.writeString(dir.resolve(".env"), "BASE=infisical://DB_PASSWORD\n")
+        Files.writeString(dir.resolve(".env.production"), "DB=infisical://DB_PASSWORD\nPINNED=infisical://dev:DB_PASSWORD\nPLAIN=1\n")
+        Files.writeString(dir.resolve(".env.development"), "DB=infisical://DB_PASSWORD\n")
+        Files.writeString(dir.resolve(".env.example"), "DB=infisical://DB_PASSWORD\n")
+
+        // An attached .env.production (layering off): its bare references read prod, explicit ones keep theirs, .env follows dev
+        val (prepared, resolved) = resolved(npm(envFile = dir.resolve(".env.production"), packageDir = dir))
+        assertThat(prepared.variableEnvironments).containsEntry("DB", "prod").doesNotContainKeys("BASE", "PLAIN")
+        assertThat(resolved.environment).containsEntry("DB", "prod-pass").containsEntry("PINNED", "dev-pass").containsEntry("BASE", "dev-pass")
+            .containsEntry("PLAIN", "1")
+        // The production guard sees where the values come from
+        assertThat(resolved.environments).contains("prod")
+        assertThat(resolved.environments.filter { cz.xprees.secrets.core.resolve.ProdGuard.needsConfirmation(project, it) }).containsExactly("prod")
+
+        // The file name wins over the launch's environment, as ?env= would
+        val (_, development) = resolved(npm(envFile = dir.resolve(".env.development")), override = "prod")
+        assertThat(development.environment).containsEntry("DB", "dev-pass")
+
+        // Templates aren't environments
+        val (example, exampleResolved) = resolved(npm(envFile = dir.resolve(".env.example")), override = "prod")
+        assertThat(example.variableEnvironments).isEmpty()
+        assertThat(exampleResolved.environment).containsEntry("DB", "prod-pass")
+
+        // A value set on the configuration is its own
+        val (configured, _) = resolved(npm(envFile = dir.resolve(".env.production")), mapOf("DB" to "infisical://DB_PASSWORD"))
+        assertThat(configured.variableEnvironments).doesNotContainKey("DB")
     }
 
     fun `test the inspection reports decorator problems in files that use decorators`() {

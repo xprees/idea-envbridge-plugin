@@ -155,12 +155,15 @@ object EnvResolution {
      * @param defaults the project binding a reference falls back to (per reference, as references can name other connections)
      * @param fetch the secrets of a scope, with imports applied. Called at most once per distinct (reference target, scope).
      * @param suggest for a key missing from its scope: a hint for the message (where the key is, or what was probably meant)
+     * @param variableDefaults the binding per variable and reference, when it depends on the variable (the environment of the
+     *   `.env.<environment>` file it came from); [defaults] otherwise
      * @throws SecretProviderException with every problem listed when anything cannot be resolved (fail closed)
      */
     fun resolve(
         plan: Plan,
         defaults: (SecretReference) -> SecretReference.Defaults,
         suggest: (SecretReference, SecretScope) -> String? = { _, _ -> null },
+        variableDefaults: ((String, SecretReference) -> SecretReference.Defaults)? = null,
         fetch: (SecretReference, SecretScope) -> List<SecretEntry>,
     ): Result {
         val problems = plan.errors.map { (name, message) -> "$name: $message" }.toMutableList()
@@ -185,7 +188,7 @@ object EnvResolution {
         val warnings = mutableListOf<String>()
 
         for (import in plan.scopes) {
-            val scope = import.reference.scope(defaults(import.reference))
+            val scope = import.reference.scope(variableDefaults?.invoke(import.variable, import.reference) ?: defaults(import.reference))
             for (secret in secretsOf(import.reference, scope)) {
                 if (secret.valueHidden) {
                     warnings += "${secret.key} (${describe(scope)}): no permission to read its value, left out"
@@ -196,7 +199,7 @@ object EnvResolution {
             }
         }
         for ((name, reference) in plan.references) {
-            val scope = reference.scope(defaults(reference))
+            val scope = reference.scope(variableDefaults?.invoke(name, reference) ?: defaults(reference))
             val secret = secretsOf(reference, scope).firstOrNull { it.key == reference.key }
             if (secret == null) {
                 val hint = runCatching { suggest(reference, scope) }.getOrNull()

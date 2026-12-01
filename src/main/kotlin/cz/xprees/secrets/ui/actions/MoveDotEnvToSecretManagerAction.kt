@@ -8,6 +8,7 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import cz.xprees.secrets.SecretsBundle
+import cz.xprees.secrets.core.settings.ProjectSecretsSettings
 import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.core.resolve.SecretBindingService
@@ -59,7 +60,7 @@ class MoveDotEnvToSecretManagerAction : DumbAwareAction() {
                 return
             }
             val environments = snapshot.environmentNames
-            val environment = DotEnvMove.environmentForFile(file.name, environments) ?: binding.environment
+            val environment = DotEnvMove.environmentForFile(file.name, environments, ProjectSecretsSettings.getInstance(project).envFileNames()) ?: binding.environment
             MoveDotEnvDialog(project, file.name, document, binding.connection, projectId, environments, environment, binding.path, candidates).show()
         }
     }
