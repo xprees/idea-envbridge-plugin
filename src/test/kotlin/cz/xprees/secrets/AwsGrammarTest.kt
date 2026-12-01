@@ -1,7 +1,9 @@
 package cz.xprees.secrets
 
+import cz.xprees.secrets.aws.AwsApi
 import cz.xprees.secrets.aws.AwsGrammar
 import cz.xprees.secrets.aws.AwsSecretNames
+import cz.xprees.secrets.aws.AwsVersion
 import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.reference.SecretReference
 import org.assertj.core.api.Assertions.assertThat
@@ -153,5 +155,50 @@ class AwsGrammarTest {
         assertThat(SecretReference.parse("infisical://prod:KEY", listOf("infisical", "aws-sm"))!!.environment).isEqualTo("prod")
         assertThat(SecretReference.parse("plain value", listOf("aws-sm"))).isNull()
         assertThat(SecretReference.parse("vault://secret/a#b", listOf("aws-sm"))).isNull()
+    }
+
+    @Test
+    fun `a version is pinned by staging label or by ID, never both`() {
+        val previous = parse("aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS")
+        assertThat(previous.version).isEqualTo("versionStage=AWSPREVIOUS")
+        assertThat(previous.isPinned).isTrue()
+        assertThat(previous.format()).isEqualTo("aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS")
+        assertThat(AwsVersion.of(previous.version)).isEqualTo(AwsVersion("AWSPREVIOUS", null))
+        // after the name, with the other parameters, and on a scope import
+        val byId = parse("aws-sm://myapp/dev?versionId=a1b2c3d4-0000-4000-8000-000000000001#*")
+        assertThat(byId.version).isEqualTo("versionId=a1b2c3d4-0000-4000-8000-000000000001")
+        assertThat(byId.isScope).isTrue()
+        assertThat(byId.format()).isEqualTo("aws-sm://myapp/dev#*?versionId=a1b2c3d4-0000-4000-8000-000000000001")
+        val bound = parse("aws-sm://#KEY?env=prod&connection=Work&versionStage=MY_LABEL")
+        assertThat(bound.format()).isEqualTo("aws-sm://#KEY?env=prod&connection=Work&versionStage=MY_LABEL")
+        assertThat(parse(bound.format())).isEqualTo(bound)
+
+        // the scope carries it, so another version is cached apart from the current one
+        val defaults = SecretReference.Defaults("myapp", "dev")
+        assertThat(previous.scope(defaults)).isNotEqualTo(parse("aws-sm://myapp/dev#DB_PASSWORD").scope(defaults))
+        assertThat(previous.scope(defaults).version).isEqualTo("versionStage=AWSPREVIOUS")
+
+        // AWSCURRENT is the default: no pin
+        val current = parse("aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSCURRENT")
+        assertThat(current.version).isNull()
+        assertThat(current.format()).isEqualTo("aws-sm://myapp/dev#DB_PASSWORD")
+
+        assertThatThrownBy { parse("aws-sm://myapp/dev#K?versionStage=AWSPREVIOUS&versionId=abc") }
+            .isInstanceOf(IllegalArgumentException::class.java).hasMessageContaining("can't be combined")
+        assertThatThrownBy { parse("aws-sm://myapp/dev?versionId=abc#K?versionStage=AWSPREVIOUS") }.hasMessageContaining("can't be combined")
+        assertThatThrownBy { parse("aws-sm://myapp/dev#K?versionStage=") }.hasMessageContaining("staging label")
+        assertThatThrownBy { parse("aws-sm://myapp/dev#K?versionId=") }.hasMessageContaining("ID of a version")
+        assertThatThrownBy { parse("aws-sm://myapp/dev#K?version=2") }.hasMessageContaining("Unknown parameter")
+    }
+
+    @Test
+    fun `binary values are read as UTF-8 only when they are valid UTF-8`() {
+        fun b64(bytes: ByteArray) = java.util.Base64.getEncoder().encodeToString(bytes)
+        assertThat(AwsApi.decodeBinary(b64("""{"k":"čaj ☕"}""".toByteArray()))).isEqualTo("""{"k":"čaj ☕"}""")
+        assertThat(AwsApi.decodeBinary(b64(byteArrayOf()))).isEmpty()
+        assertThat(AwsApi.decodeBinary(b64(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x41)))).isNull()
+        // a truncated multi-byte sequence isn't replaced, it is refused
+        assertThat(AwsApi.decodeBinary(b64(byteArrayOf(0x41, 0xC4.toByte())))).isNull()
+        assertThat(AwsApi.decodeBinary("not base64!")).isNull()
     }
 }

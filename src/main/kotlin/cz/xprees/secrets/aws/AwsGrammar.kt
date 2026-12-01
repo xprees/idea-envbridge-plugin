@@ -53,12 +53,15 @@ object AwsSecretNames {
  * aws-sm://#DB_PASSWORD                     the bound secret: bound project and the selected environment
  * aws-sm://#DB_PASSWORD?env=prod            bound project, environment prod (?project= names the prefix)
  * aws-sm://myapp/dev#DB_PASSWORD?connection=Work
+ * aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS   the version labelled AWSPREVIOUS (read only)
+ * aws-sm://myapp/dev#DB_PASSWORD?versionId=a1b2c3d4-…        one version by its ID (read only)
  * ```
  *
  * The full name fixes project and environment; `#KEY` alone follows the binding (and the environment picked in the status
  * bar). `?env=` / `?project=` only appear where the binding gives the rest, so they can't be combined with a name. Names are
  * written raw when they use only the characters AWS allows ([AwsSecretNames.isNameChar]); anything else is percent-encoded.
- * (star) stands for `*`.
+ * `?versionStage=` / `?versionId=` pin a version other than the current one ([AwsVersion]); `versionStage=AWSCURRENT` is the
+ * default and is dropped. (star) stands for `*`.
  */
 object AwsGrammar : ReferenceGrammar {
     override fun parse(scheme: String, body: String, original: String): SecretReference {
@@ -68,10 +71,11 @@ object AwsGrammar : ReferenceGrammar {
         val (namePart, nameQuery) = body.substring(0, hash).split('?', limit = 2).let { it[0] to it.getOrNull(1) }
         val (keyPart, keyQuery) = body.substring(hash + 1).split('?', limit = 2).let { it[0] to it.getOrNull(1) }
         val query = ReferenceSyntax.parseQuery(nameQuery) + ReferenceSyntax.parseQuery(keyQuery)
-        val unknown = query.keys - setOf("connection", "env", "project")
+        val unknown = query.keys - setOf("connection", "env", "project", AwsVersion.STAGE_KEY, AwsVersion.ID_KEY)
         require(unknown.isEmpty()) { "Unknown parameter(s) ${unknown.joinToString()} in '$original' (a connection is one region: use ?connection= for another)" }
         require(namePart.none(Char::isWhitespace) && keyPart.none(Char::isWhitespace)) { "Reference '$original' contains whitespace" }
 
+        val version = AwsVersion.parse(query[AwsVersion.STAGE_KEY], query[AwsVersion.ID_KEY], original)
         val key = ReferenceSyntax.decodeSegment(keyPart)
         require(key.isNotEmpty()) { "Reference '$original' names no key: add a key after #, or * for every key" }
         // Only a raw star imports; %2A is a key called *
@@ -103,6 +107,7 @@ object AwsGrammar : ReferenceGrammar {
             recursive = false,
             projectId = projectId,
             connectionId = query["connection"]?.ifBlank { null },
+            version = version?.text,
         )
     }
 
@@ -121,6 +126,7 @@ object AwsGrammar : ReferenceGrammar {
                         project?.let { add("project" to it) }
                     }
                     reference.connectionId?.let { add("connection" to it) }
+                    AwsVersion.of(reference.version)?.let { add(it.parameter to it.value) }
                 },
             ),
         )
@@ -153,4 +159,60 @@ object AwsGrammar : ReferenceGrammar {
 
     /** A key: raw when it is a plain identifier, else percent-encoded; a key called `*` is written `%2A`. */
     fun encodeKey(key: String): String = if (key == "*" || key == "**") key.replace("*", "%2A") else ReferenceSyntax.encodeSegment(key)
+}
+
+/**
+ * A version of an AWS secret other than the current one, as a reference pins it: by staging label (`?versionStage=AWSPREVIOUS`,
+ * `GetSecretValue`'s `VersionStage`) or by version ID (`?versionId=…`, `VersionId`), never both. Kept in
+ * [SecretReference.version] / [cz.xprees.secrets.core.model.SecretScope.version] as [text] (`versionStage=AWSPREVIOUS`).
+ */
+data class AwsVersion(val stage: String?, val id: String?) {
+    init {
+        require((stage == null) != (id == null)) { "an AWS version is a staging label or a version ID" }
+    }
+
+    /** The reference parameter as written (`versionStage` / `versionId`). */
+    val parameter: String get() = if (stage != null) "versionStage" else "versionId"
+
+    val value: String get() = stage ?: id!!
+
+    /** The form kept in references and scopes: `versionStage=AWSPREVIOUS` or `versionId=<id>`. */
+    val text: String get() = "$parameter=$value"
+
+    /** For messages: `the version labelled AWSPREVIOUS` / `version a1b2…`. */
+    fun describe(): String = if (stage != null) "the version labelled $stage" else "version $id"
+
+    companion object {
+        /** The parameters as [ReferenceSyntax.parseQuery] gives them (lower case). */
+        const val STAGE_KEY = "versionstage"
+        const val ID_KEY = "versionid"
+
+        /** The pin of [stage] / [id] as a reference writes them; null for the current version (none, or `AWSCURRENT`). */
+        fun parse(stage: String?, id: String?, original: String): AwsVersion? {
+            require(stage == null || id == null) {
+                "In '$original', ?versionStage= and ?versionId= can't be combined: pin a version by its label or by its ID, not both"
+            }
+            stage?.let {
+                require(it.isNotBlank() && it.none(Char::isWhitespace)) { "In '$original', ?versionStage= needs a staging label such as AWSPREVIOUS" }
+                return if (it == AwsApi.CURRENT) null else AwsVersion(it, null)
+            }
+            id?.let {
+                require(it.isNotBlank() && it.none(Char::isWhitespace)) { "In '$original', ?versionId= needs the ID of a version of the secret" }
+                return AwsVersion(null, it)
+            }
+            return null
+        }
+
+        /** The pin kept as [text] in a reference or scope, or null for the current version. */
+        fun of(text: String?): AwsVersion? {
+            if (text == null) return null
+            val (parameter, value) = text.split('=', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+            return when {
+                value.isEmpty() -> null
+                parameter.equals("versionStage", ignoreCase = true) -> AwsVersion(value, null).takeIf { value != AwsApi.CURRENT }
+                parameter.equals("versionId", ignoreCase = true) -> AwsVersion(null, value)
+                else -> null
+            }
+        }
+    }
 }

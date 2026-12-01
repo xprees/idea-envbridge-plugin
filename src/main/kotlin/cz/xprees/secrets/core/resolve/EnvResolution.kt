@@ -223,7 +223,8 @@ object EnvResolution {
         return Result(environment, sources, warnings)
     }
 
-    fun describe(scope: SecretScope): String = "${scope.environment}:${scope.path}" + if (scope.recursive) " (with subfolders)" else ""
+    fun describe(scope: SecretScope): String = "${scope.environment}:${scope.path}" + (if (scope.recursive) " (with subfolders)" else "") +
+        (scope.version?.let { " ($it)" } ?: "")
 
     /** Which account a reference reads through: its scheme plus an explicit connection, if any. */
     private data class Target(val scheme: String, val connectionId: String?) {

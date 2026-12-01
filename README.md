@@ -463,11 +463,18 @@ AWS=aws-sm://myapp/dev#*                               every key of myapp/dev
 DB_PASSWORD=aws-sm://#DB_PASSWORD                      the bound secret (bound prefix, selected environment)
 PROD_PASSWORD=aws-sm://#DB_PASSWORD?env=prod           the bound prefix, environment prod
 EU_PASSWORD=aws-sm://myapp/prod#DB_PASSWORD?connection=EU
+OLD_PASSWORD=aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS   the version before the current one
+PINNED=aws-sm://myapp/dev#DB_PASSWORD?versionId=<version id>           one version by its ID
 ```
 
 - Values that aren't strings (numbers, booleans, nested objects) are passed as their JSON text. A secret holding a **plain
-  string** instead of JSON is one key named after its name's last segment (`aws-sm://myapp/STRIPE_KEY#STRIPE_KEY`). Binary
-  secrets are not supported.
+  string** instead of JSON is one key named after its name's last segment (`aws-sm://myapp/STRIPE_KEY#STRIPE_KEY`). **Binary**
+  secrets (`SecretBinary`) are read as text when they are valid UTF-8 (as varlock reads them) and refused otherwise; EnvBridge
+  doesn't write binary secrets.
+- **Versions**: `?versionStage=<label>` (such as `AWSPREVIOUS`, or your own staging label) or `?versionId=<id>` reads that version
+  instead of the current one (`AWSCURRENT`, the default); not both at once. Pinned references only read: edits, moves and
+  rotations always work on the current version, and editor hints don't flag a pinned reference's key as missing, since they only
+  know the current keys. Each pinned reference is one `GetSecretValue` request (it isn't batched).
 - A connection is one region; for a secret in another region, add a connection for it and name it with `?connection=`.
 - *Secret name prefix* (optional) lists only secrets whose names start with it, for large accounts (combined with the name
   layout's fixed start, if any).

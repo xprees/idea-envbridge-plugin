@@ -22,7 +22,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * A tiny fake AWS Secrets Manager (JSON 1.1 protocol) for tests. **Every request's SigV4 signature is checked**: the
  * `Authorization` header must be well-formed, name a known access key, the region [region] and the service `secretsmanager`,
  * and its signature must equal the one computed from the request with that key's secret (a wrong one is
- * `InvalidSignatureException`). Implements `ListSecrets` (pages, name filter), `GetSecretValue`, `CreateSecret`,
+ * `InvalidSignatureException`). Implements `ListSecrets` (pages, name filter), `GetSecretValue` (`VersionStage` / `VersionId` too), `CreateSecret`,
  * `PutSecretValue` and `UpdateSecretVersionStage` with AWS's staging-label rules (the `RemoveFromVersionId` check included),
  * `BatchGetSecretValue` (values and per-secret `Errors`), `DescribeSecret`, `UpdateSecret` (description; a value makes a new
  * version) and `RotateSecret` (only for secrets with rotation on; it writes a new current version, as a rotation function would).
@@ -134,7 +134,15 @@ class MockAwsSecretsManager(val region: String = "eu-west-1") : AutoCloseable {
 
             "GetSecretValue" -> {
                 val secret = secrets[name] ?: return notFound(exchange)
-                val (id, version) = secret.current()
+                val wantedId = body.get("VersionId")?.asString
+                val wantedStage = body.get("VersionStage")?.asString
+                val (id, version) = synchronized(secret.versions) {
+                    when {
+                        wantedId != null -> secret.versions[wantedId]?.takeIf { wantedStage == null || wantedStage in it.stages }?.let { wantedId to it }
+                        wantedStage != null -> secret.versions.entries.firstOrNull { wantedStage in it.value.stages }?.toPair()
+                        else -> secret.current()
+                    }
+                } ?: return error(exchange, "ResourceNotFoundException", "Secrets Manager can't find the specified secret value for staging label: ${wantedStage ?: wantedId}")
                 respond(exchange, JsonObject().apply {
                     addProperty("ARN", arn(name!!))
                     addProperty("Name", name)

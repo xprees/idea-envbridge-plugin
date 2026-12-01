@@ -29,7 +29,8 @@ import java.util.UUID
  * launches resolving `aws-sm://` references, name layouts, `BatchGetSecretValue`, descriptions and tags, and writes, including
  * the check-and-set against LocalStack's implementation of `UpdateSecretVersionStage`. Writes go to secrets under a fresh
  * `envbridge-rw/run-…` prefix. LocalStack doesn't enforce IAM, so the fallback for a denied `BatchGetSecretValue` is covered by
- * the mock only; `RotateSecret` needs a rotation Lambda, so only its refusal is checked here.
+ * the mock only; `RotateSecret` needs a rotation Lambda, so only its refusal is checked here. References pinned with
+ * `?versionStage=` / `?versionId=` and binary secrets (`SecretBinary`) are checked against secrets the tests create.
  */
 class AwsIntegrationTest : BasePlatformTestCase() {
     private val endpoint get() = IntegrationEnv.require("ENVBRIDGE_IT_AWS_ENDPOINT")
@@ -255,5 +256,95 @@ class AwsIntegrationTest : BasePlatformTestCase() {
         val refused = runCatching { api.rotateSecret(keys(), "envbridge-it/prod") }.exceptionOrNull() as SecretProviderException
         assertThat(refused.kind).isEqualTo(Kind.CONFIGURATION)
         assertThat(refused.message).contains("InvalidRequestException")
+    }
+
+    private fun bind(connection: SecretConnection, projectId: String, environment: String) {
+        ProjectSecretsSettings.getInstance(project).update {
+            connectionId = connection.id
+            this.projectId = projectId
+            this.environment = environment
+            path = null
+            useProjectFile = false
+            restrictToBoundProject = false
+        }
+    }
+
+    fun `test references pinned by versionStage and versionId read older versions, and never write`() {
+        val connection = connection()
+        val keys = keys()
+        val prefix = "envbridge-rw/ver-${System.nanoTime()}"
+        val name = "$prefix/dev"
+        api.createSecret(keys, name, """{"DB_PASSWORD":"v1"}""")
+        val first = current(name).versionId
+        api.putSecretValue(keys, name, """{"DB_PASSWORD":"v2"}""", UUID.randomUUID().toString(), listOf(AwsApi.CURRENT))
+        bind(connection, prefix, "dev")
+
+        val resolver = LaunchSecretResolver.getInstance(project)
+        val result = resolver.resolve(
+            resolver.plan(
+                linkedMapOf(
+                    "NOW" to "aws-sm://#DB_PASSWORD",
+                    "BEFORE" to "aws-sm://#DB_PASSWORD?versionStage=AWSPREVIOUS",
+                    "FIRST" to "aws-sm://$name#DB_PASSWORD?versionId=$first",
+                    "CURRENT" to "aws-sm://$name#DB_PASSWORD?versionStage=AWSCURRENT",
+                ),
+            ),
+        )
+        assertThat(result.environment).containsEntry("NOW", "v2").containsEntry("BEFORE", "v1").containsEntry("FIRST", "v1").containsEntry("CURRENT", "v2")
+
+        // browsing caches the versions apart
+        val service = SecretsService.getInstance()
+        val previous = SecretScope(prefix, "dev", version = "versionStage=AWSPREVIOUS")
+        assertThat(service.secrets(connection, SecretScope(prefix, "dev")).single().value.reveal()).isEqualTo("v2")
+        assertThat(service.secrets(connection, previous).single().value.reveal()).isEqualTo("v1")
+
+        // a label no version has, and both at once
+        val missing = runCatching { client(connection).listSecrets(SecretScope(prefix, "dev", version = "versionStage=NO_SUCH_LABEL")) }.exceptionOrNull() as SecretProviderException
+        assertThat(missing.kind).isEqualTo(Kind.NOT_FOUND)
+        assertThatThrownBy { resolver.resolve(resolver.plan(mapOf("X" to "aws-sm://#DB_PASSWORD?versionStage=AWSPREVIOUS&versionId=$first"))) }
+            .hasMessageContaining("can't be combined")
+
+        // a pinned version is never written
+        assertThatThrownBy { service.updateSecret(connection, previous, "DB_PASSWORD", SecretValue("x")) }.hasMessageContaining("pinned")
+        assertThatThrownBy { client(connection).updateSecret(previous, "DB_PASSWORD", SecretValue("x")) }.hasMessageContaining("only reads")
+        assertThat(fields(name).get("DB_PASSWORD").asString).isEqualTo("v2")
+    }
+
+    fun `test a binary secret is read as UTF-8 text, invalid UTF-8 is refused, and neither is written`() {
+        val connection = connection()
+        val keys = keys()
+        val prefix = "envbridge-rw/bin-${System.nanoTime()}"
+        fun createBinary(name: String, bytes: ByteArray) = api.http.call(
+            "CreateSecret",
+            com.google.gson.JsonObject().apply {
+                addProperty("Name", name)
+                addProperty("SecretBinary", java.util.Base64.getEncoder().encodeToString(bytes))
+                addProperty("ClientRequestToken", UUID.randomUUID().toString())
+            },
+            keys, "Creating $name",
+        )
+        createBinary("$prefix/json", """{"TOKEN":"čaj-☕","N":1}""".toByteArray(Charsets.UTF_8))
+        createBinary("$prefix/raw", byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00, 0x7F))
+
+        val client = client(connection)
+        assertThat(client.listSecrets(SecretScope(prefix, "json")).associate { it.key to it.value.reveal() })
+            .containsEntry("TOKEN", "čaj-☕").containsEntry("N", "1")
+        val raw = runCatching { client.listSecrets(SecretScope(prefix, "raw")) }.exceptionOrNull() as SecretProviderException
+        assertThat(raw.kind).isEqualTo(Kind.CONFIGURATION)
+        assertThat(raw.message).contains("holds a binary value (SecretBinary), which EnvBridge doesn't read")
+
+        // through BatchGetSecretValue too (a launch reading two secrets)
+        bind(connection, prefix, "json")
+        val resolver = LaunchSecretResolver.getInstance(project)
+        assertThat(resolver.resolve(resolver.plan(linkedMapOf("TOKEN" to "aws-sm://#TOKEN", "OTHER" to "aws-sm://envbridge-it/dev#DB_PASSWORD"))).environment)
+            .containsEntry("TOKEN", "čaj-☕").containsEntry("OTHER", "dev-db-pass")
+        val batch = api.batchGetSecretValue(keys, listOf("$prefix/json", "$prefix/raw"))
+        assertThat(batch.values.getValue("$prefix/json").string).isEqualTo("""{"TOKEN":"čaj-☕","N":1}""")
+        assertThat(batch.values.getValue("$prefix/raw").let { it.binary && it.string == null }).isTrue()
+
+        // writes leave the binary secret as it is
+        assertThatThrownBy { SecretsService.getInstance().updateSecret(connection, SecretScope(prefix, "json"), "TOKEN", SecretValue("x")) }
+            .hasMessageContaining("doesn't change it")
+        assertThat(current("$prefix/json").let { it.binary && it.string == """{"TOKEN":"čaj-☕","N":1}""" }).isTrue()
     }
 }

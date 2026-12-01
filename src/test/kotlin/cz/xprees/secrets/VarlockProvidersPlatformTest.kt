@@ -175,6 +175,13 @@ class VarlockProvidersPlatformTest : BasePlatformTestCase() {
         assertThat(whole.get("db").isJsonObject).isTrue()
         assertThat(whole.get("db").asJsonObject.get("host").asString).isEqualTo("db.internal")
 
+        // JSON null stays null in a whole secret (as varlock keeps it); a binary secret is read as its UTF-8 text, as varlock does
+        aws.put("nullable", """{"none":null,"s":"x"}""")
+        aws.put("bin", null, """{"k":"v-☕"}""".toByteArray(Charsets.UTF_8))
+        val more = launch("# @initAws(region=eu-west-1)\n# ---\nNULLABLE=awsSecret(\"nullable\")\nBIN=awsSecret(\"bin#k\")\nBIN_WHOLE=awsSecret(\"bin\")").environment
+        assertThat(more["NULLABLE"]).isEqualTo("""{"none":null,"s":"x"}""")
+        assertThat(more).containsEntry("BIN", "v-☕").containsEntry("BIN_WHOLE", """{"k":"v-☕"}""")
+
         // A string holding JSON text isn't walked into, as in varlock (only nested objects are)
         aws.put("stringly", """{"db":"{\"host\":\"x\"}"}""")
         assertThat(failure("# @initAws(region=eu-west-1)\n# ---\nX=awsSecret(\"stringly#db.host\")")).contains("X: awsSecret() reads a secret that doesn't exist")

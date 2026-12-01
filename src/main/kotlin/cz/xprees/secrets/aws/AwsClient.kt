@@ -36,6 +36,10 @@ import java.util.UUID
  * the version they are, a read the last listing shows unchanged needs no request (unless current values are asked for), and
  * secrets that have to be read are read up to 20 at a time with `BatchGetSecretValue`, falling back to `GetSecretValue` where
  * that action is refused.
+ *
+ * A scope pinned to another version ([SecretScope.version], `?versionStage=` / `?versionId=`, see [AwsVersion]) is read with
+ * `GetSecretValue` naming that version (`BatchGetSecretValue` can't name versions) and never kept in [AwsMemory], so it can't
+ * be mistaken for the current value; writes refuse it.
  */
 class AwsClient(private val connection: SecretConnection) : SecretsClient {
     private val api by lazy { AwsApi(AwsHttp(connection.baseUrl, AwsSecretsManagerProvider.region(connection))) }
@@ -91,19 +95,22 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
     override fun listSecrets(scope: SecretScope, fresh: Boolean): List<SecretEntry> {
         checkNoFolder(scope)
         val name = name(scope)
-        val value = cachedValue(name, fresh)?.value
-            ?: auth.withKeys { keys -> fetch(keys, name, if (fresh) emptyList() else staleSiblings(name, scope.projectId)) }
+        val version = AwsVersion.of(scope.version)
+        val value = if (version != null) {
+            auth.withKeys { keys -> api.getSecretValue(keys, name, version) }
+        } else {
+            cachedValue(name, fresh)?.value
+                ?: auth.withKeys { keys -> fetch(keys, name, if (fresh) emptyList() else staleSiblings(name, scope.projectId)) }
+        }
         val current = parse(value)
         val comment = AwsMemory.listing(id)?.byName?.get(name)?.description.orEmpty()
         val fields = current.fields ?: return listOf(entry(scope, scope.environment, current.plain.orEmpty(), comment))
-        return fields.entrySet().map { (key, value) ->
-            entry(scope, key, textOf(value), comment, json = value != null && !value.isJsonNull && !(value.isJsonPrimitive && value.asJsonPrimitive.isString))
-        }
+        return fields.entrySet().map { (key, value) -> entry(scope, key, textOf(value), comment, json = isJson(value)) }
     }
 
     /** Reads the secrets of [scopes] ahead in `BatchGetSecretValue` requests of up to 20, for the reads that follow. */
     override fun prefetch(scopes: Collection<SecretScope>) {
-        val names = scopes.filter { SecretScope.normalizePath(it.path) == "/" }.mapNotNull { runCatching { name(it) }.getOrNull() }.distinct()
+        val names = scopes.filter { SecretScope.normalizePath(it.path) == "/" && it.version == null }.mapNotNull { runCatching { name(it) }.getOrNull() }.distinct()
         if (names.size < 2 || !AwsMemory.batchAvailable(id)) return
         try {
             auth.withKeys { keys ->
@@ -193,7 +200,7 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
      * no description yet (one description is shared by all keys of a secret, so an existing one is never replaced from here).
      */
     override fun createSecret(scope: SecretScope, key: String, value: SecretValue, comment: String): WriteOutcome {
-        checkNoFolder(scope)
+        checkWritable(scope)
         checkKey(key)
         auth.withKeys { keys ->
             val current = readOrNull(keys, scope)
@@ -216,7 +223,7 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
      * its keys: it is set with `UpdateSecret` without a value, which makes no new version.
      */
     override fun updateSecret(scope: SecretScope, key: String, value: SecretValue, comment: String?, newKey: String?): WriteOutcome {
-        checkNoFolder(scope)
+        checkWritable(scope)
         val rename = renameTarget(key, newKey)
         auth.withKeys { keys ->
             val current = read(keys, scope)
@@ -262,7 +269,7 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
 
     /** Removes the key from the secret's JSON object (the last one leaves `{}`); the AWS secret itself is never deleted. */
     override fun deleteSecret(scope: SecretScope, key: String): WriteOutcome {
-        checkNoFolder(scope)
+        checkWritable(scope)
         auth.withKeys { keys ->
             val current = read(keys, scope)
             val fields = current.fields
@@ -280,8 +287,8 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
      * move before anything is written unless [overwrite]; a failed removal is reported, never a lost key.
      */
     override fun moveSecrets(source: SecretScope, secrets: List<SecretEntry>, destination: SecretScope, overwrite: Boolean): MoveResult {
-        checkNoFolder(source)
-        checkNoFolder(destination)
+        checkWritable(source)
+        checkWritable(destination)
         if (name(source) == name(destination)) {
             throw SecretProviderException(Kind.CONFIGURATION, "The keys are already in ${name(source)}; nothing was moved")
         }
@@ -324,8 +331,8 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
 
     /** Copies the keys (values as stored, JSON types kept) in one write; keys already at the destination fail one by one. */
     override fun copySecrets(source: SecretScope, secrets: List<SecretEntry>, destination: SecretScope): CopyResult {
-        checkNoFolder(source)
-        checkNoFolder(destination)
+        checkWritable(source)
+        checkWritable(destination)
         val keys = secrets.map { it.key }.distinct()
         val failed = linkedMapOf<String, String>()
         val copied = auth.withKeys { credentials ->
@@ -371,7 +378,7 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
      * last listing shows rotation isn't turned on.
      */
     override fun rotateSecret(scope: SecretScope) {
-        checkNoFolder(scope)
+        checkWritable(scope)
         val name = name(scope)
         val listed = AwsMemory.listing(id)?.byName?.get(name)
         if (listed != null && !listed.rotationEnabled) {
@@ -388,17 +395,26 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
         override fun toString(): String = "Current($name, version=$versionId)"
     }
 
+    /** A value read: a binary value (`SecretBinary`) is read as its UTF-8 text, refused when it isn't valid UTF-8. */
     private fun parse(value: AwsApi.Value): Current {
-        if (value.string == null) {
-            throw SecretProviderException(Kind.CONFIGURATION, "${value.name} holds a binary value (SecretBinary), which EnvBridge doesn't read")
-        }
-        val json = runCatching { JsonParser.parseString(value.string) }.getOrNull()
+        val string = value.string
+            ?: throw SecretProviderException(Kind.CONFIGURATION, "${value.name} holds a binary value (SecretBinary), which EnvBridge doesn't read")
+        val json = runCatching { JsonParser.parseString(string) }.getOrNull()
         return if (json != null && json.isJsonObject) Current(value.name, value.versionId, json.asJsonObject, null)
-        else Current(value.name, value.versionId, null, value.string)
+        else Current(value.name, value.versionId, null, string)
     }
 
-    /** Always a request: a write must start from the version that is current now. */
-    private fun read(keys: AwsKeys, scope: SecretScope): Current = parse(api.getSecretValue(keys, name(scope)))
+    /**
+     * Always a request: a write must start from the version that is current now. A binary secret is refused (a write would store
+     * it as `SecretString`, so EnvBridge leaves it as it is).
+     */
+    private fun read(keys: AwsKeys, scope: SecretScope): Current {
+        val value = api.getSecretValue(keys, name(scope))
+        if (value.binary && value.string != null) {
+            throw SecretProviderException(Kind.CONFIGURATION, "${value.name} holds a binary value (SecretBinary): EnvBridge reads it as text but doesn't change it")
+        }
+        return parse(value)
+    }
 
     private fun readOrNull(keys: AwsKeys, scope: SecretScope): Current? = try {
         read(keys, scope)
@@ -462,6 +478,16 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
             }
         }
 
+        /** Writes go to the current version: a scope pinned to another one ([SecretScope.version]) only reads. */
+        private fun checkWritable(scope: SecretScope) {
+            checkNoFolder(scope)
+            val version = AwsVersion.of(scope.version) ?: return
+            throw SecretProviderException(
+                Kind.CONFIGURATION,
+                "A reference pinned to ${version.describe()} (?${version.text}) only reads; EnvBridge writes the current version of a secret",
+            )
+        }
+
         private fun checkKey(key: String) {
             if (key.isBlank() || key != key.trim()) {
                 throw SecretProviderException(Kind.CONFIGURATION, "'$key' isn't a usable key: it is empty or starts or ends with a blank")
@@ -474,6 +500,9 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
             tags = listed.tags,
             rotation = if (listed.rotationEnabled || listed.lastRotated != null) RotationInfo(listed.rotationEnabled, listed.lastRotated, listed.nextRotation) else null,
         )
+
+        /** Whether [value] is marked [SecretEntry.jsonValue]: anything but a string (`null` too, whose [textOf] is empty). */
+        fun isJson(value: JsonElement?): Boolean = value != null && !(value is JsonPrimitive && value.isString)
 
         /** A JSON value as text: strings as they are, `null` as empty, anything else (numbers, objects) as its JSON. */
         fun textOf(value: JsonElement?): String = when {

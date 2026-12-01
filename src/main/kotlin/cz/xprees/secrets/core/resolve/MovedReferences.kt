@@ -45,6 +45,7 @@ class MovedReferences(
     fun rewrite(reference: SecretReference, defaults: SecretReference.Defaults): SecretReference? {
         if (!reference.scheme.equals(scheme, ignoreCase = true)) return null
         val key = reference.key ?: return null // a scope import names a folder, not the moved secrets
+        if (reference.isPinned) return null // a pinned version keeps the keys it had
         if (key !in keys || !isMovedConnection(reference.connectionId)) return null
         val scope = reference.scope(defaults)
         val (source, destination) = (listOf(source to destination) + alsoNamed).firstOrNull { (from, _) ->

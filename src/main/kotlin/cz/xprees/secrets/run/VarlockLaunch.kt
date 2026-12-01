@@ -189,13 +189,18 @@ object VarlockLaunch {
 
     /**
      * The secret's JSON as stored (Vault `raw=true`, an AWS secret read whole), as varlock passes it through: fields the provider
-     * marks as JSON ([SecretEntry.jsonValue]: numbers, booleans, objects, arrays) keep their type, the others are strings.
+     * marks as JSON ([SecretEntry.jsonValue]: numbers, booleans, objects, arrays, and `null`, marked with an empty value) keep
+     * their type, the others are strings.
      */
     internal fun json(entries: List<SecretEntry>): String =
         com.google.gson.JsonObject().apply {
             for (entry in entries) {
                 val text = entry.value.reveal()
-                val element = if (entry.jsonValue) runCatching { com.google.gson.JsonParser.parseString(text) }.getOrNull() else null
+                val element = when {
+                    !entry.jsonValue -> null
+                    text.isEmpty() -> com.google.gson.JsonNull.INSTANCE
+                    else -> runCatching { com.google.gson.JsonParser.parseString(text) }.getOrNull()
+                }
                 if (element != null) add(entry.key, element) else addProperty(entry.key, text)
             }
         }.toString()

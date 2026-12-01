@@ -153,11 +153,13 @@ object VarlockSecrets {
 
     /**
      * The varlock function that reads [reference] as the value of item [itemKey], in the form a person would write it
-     * (`infisical()` when the secret has the item's name), or null when varlock can't name it with the given instance (another
+     * (`infisical()` when the secret has the item's name), or null when varlock can't name it with the given instance (a pinned version, another
      * environment or project than its `@init…` says, a Vault short reference, a scope import, …).
      */
     fun call(reference: SecretReference, itemKey: String, init: Map<String, String> = emptyMap(), instance: String = DEFAULT_INSTANCE): String? {
         val key = reference.key ?: return null
+        // varlock's awsSecret() has no version parameter (aws-secrets plugin 1.3.0)
+        if (reference.isPinned) return null
         val prefix = if (instance == DEFAULT_INSTANCE) emptyList() else listOf(instance)
         fun fn(name: String, args: List<String>) = "$name(" + (prefix + args).joinToString(", ") + ")"
         return when (reference.scheme.lowercase()) {
