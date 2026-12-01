@@ -17,6 +17,7 @@ import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.ToolbarDecorator
+import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
 import com.intellij.ui.dsl.builder.AlignX
@@ -27,6 +28,8 @@ import com.intellij.ui.dsl.builder.columns
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.builder.rows
 import com.intellij.ui.dsl.builder.selected
+import com.intellij.ui.layout.not
+import com.intellij.ui.layout.selected
 import com.intellij.util.ui.JBUI
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.SecretsIcons
@@ -171,13 +174,20 @@ class SecretsConfigurable(private val project: Project) : BoundConfigurable(Secr
                     checkBox(SecretsBundle.message("settings.envspec.decorators")).bindSelected(app.state::envSpecDecorators)
                         .comment(SecretsBundle.message("settings.envspec.decorators.comment"))
                 }
+                // varlock mode implies layered files: while it is on, a checked, disabled stand-in replaces the layered
+                // check box, which keeps (and on switching varlock off shows again) the user's own stored value
+                val varlockBox = JBCheckBox(SecretsBundle.message("settings.varlock"))
                 row {
                     checkBox(SecretsBundle.message("settings.envspec.layered")).bindSelected(app.state::layeredEnvFiles)
                         .comment(SecretsBundle.message("settings.envspec.layered.comment"))
-                }
+                }.visibleIf(varlockBox.selected.not())
+                row {
+                    checkBox(SecretsBundle.message("settings.envspec.layered")).applyToComponent { isSelected = true; isEnabled = false }
+                        .comment(SecretsBundle.message("settings.envspec.layered.implied"))
+                }.visibleIf(varlockBox.selected)
                 row {
                     // The one switch of the varlock compatibility mode (editor support in editor/varlock)
-                    checkBox(SecretsBundle.message("settings.varlock")).bindSelected(app.state::varlockCompatibility)
+                    cell(varlockBox).bindSelected(app.state::varlockCompatibility)
                         .comment(SecretsBundle.message("settings.varlock.comment"))
                 }
             }
