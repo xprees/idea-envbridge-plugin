@@ -4,43 +4,74 @@ import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.reference.SecretReference
 
 /**
- * The varlock plugins whose secret functions EnvBridge resolves itself, through its own connections (varlock 1.25.0 and its
- * plugins: `@varlock/infisical-plugin` 2.1, `@varlock/hashicorp-vault-plugin` 2.1, `@varlock/1password-plugin` 2.0,
- * `@varlock/doppler-plugin` 2.0, `@varlock/aws-secrets-plugin` 1.3). Nothing of the plugins is loaded or run.
+ * The varlock plugins whose secret functions EnvBridge resolves itself, through its own connections. Verified against the
+ * published packages (README and `dist/plugin.cjs`): varlock 1.25.0 with `@varlock/1password-plugin` 2.0.7,
+ * `@varlock/infisical-plugin` 2.1.3, `@varlock/hashicorp-vault-plugin` 2.1.2, `@varlock/doppler-plugin` 2.0.2 and
+ * `@varlock/aws-secrets-plugin` 1.3.0. Nothing of the plugins is loaded or run.
  *
  * @property scheme the EnvBridge reference scheme the function maps to
  * @property initDecorator the root decorator that declares an instance (`@initInfisical(…)`)
- * @property functions the item functions of the plugin
+ * @property functions the item functions of the plugin EnvBridge resolves
+ * @property maxArgs the most positional arguments a function takes, the instance ID included: varlock reads the first of that
+ *   many as the instance (`vaultSecret(id, ref)`, `infisical(id, name, path)`)
  * @property connectionArgs arguments of [initDecorator] EnvBridge reads to map the instance to a connection or a reference;
  *   every other argument is ignored (credentials above all, see [credentialArgs])
- * @property credentialArgs arguments that carry credentials: never read; written inline they cause a warning
+ * @property credentialArgs arguments that carry credentials or sign-in settings: never read; secrets written inline cause a
+ *   warning ([SECRET_CREDENTIALS])
+ * @property ignoredArgs the plugin's other arguments, which don't matter to EnvBridge (`cacheTtl`: EnvBridge fetches fresh
+ *   values for every launch)
+ * @property namedArgs the named arguments the functions read; varlock ignores others, and so does EnvBridge
+ * @property allowMissing whether the plugin has `allowMissing` (on the function, and on [initDecorator] as the default)
  */
 enum class VarlockProvider(
     val scheme: String,
     val initDecorator: String,
     val functions: Set<String>,
+    val maxArgs: Int,
     val connectionArgs: Set<String>,
     val credentialArgs: Set<String>,
+    val ignoredArgs: Set<String>,
+    val namedArgs: Set<String>,
+    val allowMissing: Boolean,
 ) {
     INFISICAL(
-        "infisical", "initInfisical", setOf("infisical"),
+        "infisical", "initInfisical", setOf("infisical"), 3,
         setOf("projectId", "environment", "secretPath", "siteUrl", "allowMissing"),
         setOf("clientId", "clientSecret", "identityId", "oidcToken"),
+        setOf("cacheTtl"), setOf("allowMissing"), allowMissing = true,
     ),
     VAULT(
-        "vault", "initHcpVault", setOf("vaultSecret"),
+        "vault", "initHcpVault", setOf("vaultSecret"), 2,
         setOf("url", "namespace", "defaultPath", "pathPrefix"),
         setOf("token", "roleId", "secretId", "jwtRole", "jwtAuthPath", "oidcToken"),
+        setOf("cacheTtl"), setOf("key", "raw"), allowMissing = false,
     ),
-    ONEPASSWORD("op", "initOp", setOf("op"), setOf("account", "allowMissing"), setOf("token", "connectToken")),
-    DOPPLER("doppler", "initDoppler", setOf("doppler"), setOf("project", "config"), setOf("serviceToken")),
+    ONEPASSWORD(
+        "op", "initOp", setOf("op"), 2,
+        setOf("account", "connectHost", "allowMissing"),
+        setOf("token", "connectToken", "allowAppAuth", "useCliWithServiceAccount"),
+        setOf("cacheTtl"), setOf("allowMissing"), allowMissing = true,
+    ),
+    DOPPLER("doppler", "initDoppler", setOf("doppler"), 2, setOf("project", "config"), setOf("serviceToken"), setOf("cacheTtl"), emptySet(), allowMissing = false),
     AWS(
-        "aws-sm", "initAws", setOf("awsSecret"), setOf("region", "namePrefix"),
-        setOf("accessKeyId", "secretAccessKey", "sessionToken", "oidcToken"),
+        "aws-sm", "initAws", setOf("awsSecret"), 2,
+        setOf("region", "namePrefix", "profile"),
+        setOf("accessKeyId", "secretAccessKey", "sessionToken", "oidcRoleArn", "oidcSessionName", "oidcToken"),
+        setOf("cacheTtl"), setOf("key"), allowMissing = false,
     ),
     ;
 
+    /** Every argument of [initDecorator], in the order the editor offers them (`id` first). */
+    val initArgs: List<String> get() = listOf("id") + connectionArgs + credentialArgs + ignoredArgs
+
     companion object {
+        /**
+         * The plugins' bulk loaders, for `@setValuesBulk(…)` only: `opLoadEnvironment([id,] environmentId)` (a 1Password
+         * Environment), `infisicalBulk([id,] path=, tag=)` (a folder of the instance's environment), `dopplerBulk([id])` (the
+         * instance's config).
+         */
+        val BULK_FUNCTIONS = setOf("opLoadEnvironment", "infisicalBulk", "dopplerBulk")
+
         /** The provider of the item function [name], or null. */
         fun ofFunction(name: String): VarlockProvider? = entries.firstOrNull { name in it.functions }
 
@@ -94,7 +125,7 @@ data class VarlockProblem(val code: Code, val key: String?, val args: List<Strin
         /** A function EnvBridge never runs from the IDE (args: function, reason [RefusalReason]). */
         REFUSED,
 
-        /** A function EnvBridge doesn't evaluate (args: function). */
+        /** A function EnvBridge doesn't evaluate (args: function, and an [UnsupportedReason] when there is more to say). */
         UNSUPPORTED,
 
         /** A supported function with arguments EnvBridge can't use (args: function, detail). */
@@ -112,7 +143,7 @@ data class VarlockProblem(val code: Code, val key: String?, val args: List<Strin
         /** A secret the function names doesn't exist (args: function, where it was looked for). */
         MISSING_SECRET,
 
-        /** `@setValuesBulk(…)`: bulk loading through plugins isn't supported (args: function). */
+        /** `@setValuesBulk(…)`: bulk loading isn't supported (args: the resolver it names, `infisicalBulk()`, …). */
         BULK,
 
         /** `@import(…)` names a file outside the project (args: path). */
@@ -128,8 +159,17 @@ data class VarlockProblem(val code: Code, val key: String?, val args: List<Strin
         NO_CONNECTION,
     }
 
-    /** Why a function is refused. */
-    enum class RefusalReason { COMMAND, KEYCHAIN, LOCAL_ENCRYPTION, OTP }
+    /** Why a function is refused. CREDENTIAL: `vaultToken()` would hand a sign-in token to the process. */
+    enum class RefusalReason { COMMAND, KEYCHAIN, LOCAL_ENCRYPTION, OTP, CREDENTIAL }
+
+    /** Why a function is unsupported, when there is more to say than that. */
+    enum class UnsupportedReason {
+        /** `awsParam()`: AWS Systems Manager Parameter Store, for which EnvBridge has no provider. */
+        SSM,
+
+        /** A bulk loader (`infisicalBulk()`, `dopplerBulk()`, `opLoadEnvironment()`) as a value: it only works in `@setValuesBulk(…)`. */
+        BULK_ONLY,
+    }
 }
 
 /** Thrown while evaluating; carries the problem (no value). */

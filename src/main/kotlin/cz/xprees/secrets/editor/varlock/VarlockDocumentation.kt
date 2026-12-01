@@ -57,7 +57,14 @@ object VarlockDocs {
             else -> SecretsBundle.message("varlock.doc.plugin.decorator")
         }
         val deprecated = VarlockCatalog.DEPRECATED_REPLACEMENTS[name]?.let { SecretsBundle.message("varlock.problem.deprecated", name, it) }
-        return html("@$name", kind, listOfNotNull(deprecated, text), VarlockCatalog.decoratorDocsUrl(name))
+        val parameters = plugin?.provider?.let { provider ->
+            SecretsBundle.message(
+                "varlock.doc.decorator.init.params",
+                provider.connectionArgs.joinToString(), provider.credentialArgs.joinToString(), provider.ignoredArgs.joinToString(),
+            )
+        }
+        val url = if (plugin != null) VarlockCatalog.pluginDocsUrl(plugin) else VarlockCatalog.decoratorDocsUrl(name)
+        return html("@$name", kind, listOfNotNull(deprecated, text, parameters), url)
     }
 
     /** The documentation of function [name], or null for an unknown one. */

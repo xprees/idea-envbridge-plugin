@@ -17,6 +17,29 @@ sealed interface EnvSpecType {
     /** A short description of what is expected, for messages: `port`, `enum(a, b)`, `string(startsWith=sk-)`. */
     val expected: String
 
+    /** Whether the type makes an item sensitive (true) or public (false) unless `@sensitive` / `@public` say otherwise; null: no say. */
+    val impliesSensitive: Boolean? get() = null
+
+    /** Whether the type makes an item `@internal` unless `@internal` says otherwise. */
+    val impliesInternal: Boolean get() = false
+
+    /**
+     * A data type a varlock plugin registers (`@type=opServiceAccountToken`, …), with the plugin's sensitivity, `internal` flag
+     * and check, as its `registerDataType` declares them. In varlock, a type's sensitivity ranks below `@sensitive` / `@public`
+     * and above `@defaultSensitive`.
+     */
+    data class PluginType(
+        override val name: String,
+        override val impliesSensitive: Boolean,
+        override val impliesInternal: Boolean,
+        private val check: (String) -> Boolean = { true },
+    ) : EnvSpecType {
+        override val expected: String get() = name
+        override fun accepts(value: String): Boolean = check(value)
+        override fun equals(other: Any?): Boolean = other is PluginType && other.name == name
+        override fun hashCode(): Int = name.hashCode()
+    }
+
     data class StringType(
         val startsWith: String? = null,
         val endsWith: String? = null,
@@ -84,7 +107,22 @@ sealed interface EnvSpecType {
         private val UUID = Regex("""^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$""")
 
         /** Types varlock documents that EnvBridge accepts without checking. */
-        val UNCHECKED = setOf("ip", "domain", "timeZone", "md5", "opServiceAccountToken", "simple-object", "object", "semver", "isoDate", "hex")
+        val UNCHECKED = setOf("ip", "domain", "timeZone", "md5", "simple-object", "object", "semver", "isoDate", "hex")
+
+        /**
+         * The data types of the varlock plugins EnvBridge knows (`@varlock/1password-plugin` 2.0.7, `infisical-plugin` 2.1.3,
+         * `hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2, `aws-secrets-plugin` 1.3.0), by name.
+         */
+        val PLUGIN: Map<String, PluginType> = listOf(
+            PluginType("opServiceAccountToken", impliesSensitive = true, impliesInternal = true) { it.startsWith("ops_") },
+            PluginType("opConnectToken", impliesSensitive = true, impliesInternal = true),
+            PluginType("infisicalClientId", impliesSensitive = false, impliesInternal = false),
+            PluginType("infisicalClientSecret", impliesSensitive = true, impliesInternal = true),
+            PluginType("vaultToken", impliesSensitive = true, impliesInternal = true),
+            PluginType("dopplerServiceToken", impliesSensitive = true, impliesInternal = true),
+            PluginType("awsAccessKey", impliesSensitive = false, impliesInternal = false) { Regex("[A-Z0-9]{20}").matches(it) },
+            PluginType("awsSecretKey", impliesSensitive = true, impliesInternal = false) { it.length == 40 },
+        ).associateBy { it.name }
 
         /** The type names EnvBridge checks. */
         val CHECKED = listOf("string", "enum", "number", "integer", "port", "url", "boolean", "email", "uuid")
@@ -136,6 +174,7 @@ sealed interface EnvSpecType {
 
                 in SIMPLE -> Parsed.Ok(Simple(name, SIMPLE.getValue(name)))
                 in UNCHECKED -> Parsed.Ok(Unchecked(name))
+                in PLUGIN -> Parsed.Ok(PLUGIN.getValue(name))
                 else -> Parsed.Unknown(name)
             }
         }

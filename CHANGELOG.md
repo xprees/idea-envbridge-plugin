@@ -27,12 +27,23 @@
 - **varlock editor support** (with *varlock compatibility mode* on, in `.env.schema` files, the `.env` files next to one and `.env`
   files using decorators): highlighting of decorators, functions, `$KEY` references and types that works on top of a DotEnv plugin
   or plain text (colours under *Editor › Color Scheme › varlock (EnvBridge)*); completion of header and variable decorators by
-  position, `@type` names and options, decorator values, functions (core and the 1Password, Infisical and Vault plugins'), enum
+  position, `@type` names and options (also the plugins' data types), the parameters of the plugins' `@init…(…)`, decorator
+  values, functions (core and the 1Password, Infisical, Vault, Doppler and AWS plugins'), enum
   values after `KEY=` (also from `.env.schema` when editing `.env`) and variable names of all layered files after `$` and in
   `ref(…)`; a *varlock rules in .env files* inspection for deprecated decorators, unknown functions, plugin functions without their
   plugin, references to undefined variables, `@currentEnv` pointing at a missing variable, `@import` of missing files and values
   that don't match a `@type` from another file; documentation on hover for decorators and functions; Ctrl+click from `$KEY` /
   `ref(KEY)` to the variable and from `@import(…)` to the file; Enter continues `#` comments. Nothing in these files is ever run
+- **varlock plugins checked against their published packages** (`@varlock/1password-plugin` 2.0.7, `infisical-plugin` 2.1.3,
+  `hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2, `aws-secrets-plugin` 1.3.0): `awsSecret("name#db.host")` reads nested
+  JSON and names secrets exactly also under a connection's *Name layout*; `vaultSecret(…, raw=true)` of a one-field secret gives
+  that field's value, and of several fields (like a whole `awsSecret("name")`) the stored JSON with its types (`5432` stays a
+  number); `allowMissing` only where the plugin has it (`infisical()`, `op()`), with the function's value winning over
+  the instance's; `@initOp(connectHost=…)` picks your 1Password Connect connection, `account=` / `@initAws(profile=…)` prefer a
+  matching connection. `awsParam()` (Parameter Store), `vaultToken()` and the bulk loaders (`infisicalBulk()`, `dopplerBulk()`,
+  `opLoadEnvironment()` in `@setValuesBulk`) now stop a launch with a message saying why and what to use instead. The plugins'
+  data types (`dopplerServiceToken`, `awsAccessKey`, `opServiceAccountToken`, …) are completed, checked and make variables
+  sensitive and internal as the plugins do; documentation lists each `@init…`'s parameters and which are credentials
 - **Vault/OpenBao: environments in paths.** A connection's new *Environment layout* says where the environment is in your
   paths, with `{project}` and `{env}`: `{project}/{env}` for `secret/myapp/dev/db`, `{env}/{project}`, `{env}` for a mount per
   application. Projects then are `secret/myapp` with the environments found in Vault, so the environment switcher, the
@@ -220,6 +231,7 @@
   folder is only a default for new secrets and the tool window. References written the old way (`infisical://prod/KEY`) now
   name folder `/prod`; a launch with one stops and says what to write instead
 - Completion always shows each key's folder; after `infisical://workers/` it lists that folder's keys
+- Tested against Vault 2.2, OpenBao 2.7 and Infisical v0.167.17; Rider 2026.3 added to the verified IDEs
 
 ### Added
 

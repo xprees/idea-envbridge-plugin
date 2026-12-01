@@ -194,6 +194,27 @@ class VarlockPlatformTest : BasePlatformTestCase() {
             .containsEntry("URL", "postgres://app:mine@localhost/db")
     }
 
+    fun `test vaultSecret raw=true passes the stored JSON through with its types`() {
+        vault.secrets.getValue("root")["secret/app/typed"] = mapOf(
+            "port" to 5432L, "ratio" to 0.5, "tls" to true, "opts" to mapOf("a" to listOf(1L, "b")), "name" to "db", "quoted" to "5432",
+        )
+        val dir = Files.createTempDirectory("varlock-raw-typed")
+        schema(dir, "# @initHcpVault(url=\"${vault.baseUrl}\")\n# ---\nRAW=vaultSecret(\"secret/app/typed\", raw=true)\nPORT=vaultSecret(\"secret/app/typed#port\")")
+        val launch = launch(npm(dir))
+        val raw = com.google.gson.JsonParser.parseString(launch.outcome.environment["RAW"]).asJsonObject
+        assertThat(raw.get("port").asJsonPrimitive.isNumber).isTrue()
+        assertThat(raw.get("port").asLong).isEqualTo(5432L)
+        assertThat(raw.get("ratio").asDouble).isEqualTo(0.5)
+        assertThat(raw.get("tls").asJsonPrimitive.isBoolean).isTrue()
+        assertThat(raw.get("opts").toString()).isEqualTo("""{"a":[1,"b"]}""")
+        assertThat(raw.get("name").asString).isEqualTo("db")
+        // A string that looks like a number stays a string
+        assertThat(raw.get("quoted").asJsonPrimitive.isString).isTrue()
+        // One field read alone is its text, as before; the whole JSON is masked as a secret
+        assertThat(launch.outcome.environment).containsEntry("PORT", "5432")
+        assertThat(launch.outcome.maskedValues).contains(launch.outcome.environment["RAW"])
+    }
+
     fun `test a missing secret without allowMissing, an unknown Vault URL and a required empty value stop the launch by name`() {
         val dir = Files.createTempDirectory("varlock-missing")
         schema(dir, "# @initInfisical(projectId=p1, environment=dev)\n# ---\nGONE=infisical(\"NOPE\")\nOK=infisical(\"API_KEY\")")

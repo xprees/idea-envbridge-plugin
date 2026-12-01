@@ -291,7 +291,7 @@ result is kept with the node until the folder is read again) or when the Edit di
 |---|---|
 | Tags, rotation flag, reminder of each secret | `GET /api/v4/secrets` (already used): `secrets[].tags[] {id, slug, name, color}`, `isRotatedSecret`, `rotationId`, `secretReminderRepeatDays`, `secretReminderNote` |
 | One secret's description, without its value | `GET /api/v4/secrets?…&viewSecretValue=false&includeImports=false&recursive=false`, picking the shared secret by key |
-| The project's tags | `GET /api/v1/projects/{projectId}/tags` → `tags[] {id, slug, …}`; on 404 (older instances) the deprecated `GET /api/v1/workspace/{projectId}/tags` → `workspaceTags[]`. Both exist in the pinned v0.167.13 |
+| The project's tags | `GET /api/v1/projects/{projectId}/tags` → `tags[] {id, slug, …}`; on 404 (older instances) the deprecated `GET /api/v1/workspace/{projectId}/tags` → `workspaceTags[]`. Both exist in the pinned v0.167.17 |
 | Set tags | `PATCH /api/v4/secrets/{name}` with `tagIds` (and nothing else when only tags change); `POST /api/v4/secrets/{name}` with `tagIds` for a new secret. The backend **replaces** the secret's tags with `tagIds` (it deletes the secret's tag links, then inserts the given ones; `secret-v2-bridge-fns.ts`), so an empty list removes all |
 | The project's rotations | `GET /api/v2/secret-rotations?projectId=` → `secretRotations[] {id, name, type, isAutoRotationEnabled, lastRotatedAt, nextRotationAt, …}` (every rotation type) |
 | Rotate now | `POST /api/v2/secret-rotations/{type}/{rotationId}/rotate-secrets` (the route is per rotation type: `postgres-credentials`, `aws-iam-user-secret`, …; the type comes from the listing) |
@@ -346,7 +346,7 @@ and the recursive listing (nested tags), an item named explicitly still read, th
 badges and the `key=value` parser. Integration: `VaultIntegrationTest` / `OpenBaoIntegrationTest` read seeded
 `custom_metadata`, write, replace and clear it (an empty map clears it on both servers), get 403 where the policy allows only
 reading metadata (the value write still works) and none at all; `InfisicalIntegrationTest` lists the seeded tags, creates a
-secret with a tag, changes and clears tags, and copies a secret with its tags (v0.167.13). Secret rotations need a database
+secret with a tag, changes and clears tags, and copies a secret with its tags (v0.167.17). Secret rotations need a database
 or cloud connection to rotate, so they are tested against the mock only.
 
 ## Editor integration (M3, done)
@@ -423,7 +423,9 @@ On top of it, still pure:
   `@defaultSensitive`, unknown `@type`, invalid type options, literal values that don't fit their type.
 - `EnvSpecType`: `string(startsWith=, endsWith=, matches=regex(…)|"…"|/…/, minLength=, maxLength=, isLength=)`, `enum(…)`,
   `number(min=, max=, isInt=)`, `integer`, `port`, `url`, `boolean`, `email`, `uuid`; other varlock types (`ip`, `domain`,
-  `timeZone`, …) are accepted unchecked. `accepts(value)` and `expected` (for messages; no value).
+  `timeZone`, …) are accepted unchecked; the plugins' data types (`PLUGIN`: `awsAccessKey`, `dopplerServiceToken`, …, see the
+  varlock mode below) with their checks and implied sensitivity / `internal` (`impliesSensitive`, `impliesInternal`, ranking below
+  explicit decorators and above `@defaultSensitive`). `accepts(value)` and `expected` (for messages; no value).
 - `EnvSpecLayers.of(files, environment, defaults)`: per key `required`, `sensitive`, `internal`, `type`, merged over the files of a
   launch (lowest precedence first). A later file's explicit decorator wins; without one, the root defaults of the **first file
   that declares the key** apply (varlock applies defaults per file); a file without them uses `Defaults.NATIVE` (not required, not
@@ -483,8 +485,57 @@ more on top (see *Editor support* below).
 
 `SecretsAppSettings.state.varlockCompatibility` (off) is the single switch. EnvBridge resolves varlock's function values itself
 (no Node.js, no varlock CLI, no plugin code), through the user's EnvBridge connections. Behaviour follows varlock 1.25.0 and its
-plugins (`@varlock/infisical-plugin` 2.1.3, `hashicorp-vault-plugin` 2.1.2, `1password-plugin` 2.0.7, `doppler-plugin` 2.0.2,
-`aws-secrets-plugin` 1.3.0), read from their sources; nothing is copied.
+plugins (`@varlock/1password-plugin` 2.0.7, `infisical-plugin` 2.1.3, `hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2,
+`aws-secrets-plugin` 1.3.0). Function names, argument shapes, `@init…` parameters and data types were **verified against the
+published npm packages** (each README and the `registerResolverFunction` / `registerRootDecorator` / `registerDataType` calls in
+its `dist/plugin.cjs`, read, never run); nothing is copied. What each plugin registers:
+
+| Plugin | Functions | Root decorator | Data types |
+|---|---|---|---|
+| 1password 2.0.7 | `op`, `opLoadEnvironment` | `@initOp` | `opServiceAccountToken`, `opConnectToken` |
+| infisical 2.1.3 | `infisical`, `infisicalBulk` | `@initInfisical` | `infisicalClientId`, `infisicalClientSecret` |
+| hashicorp-vault 2.1.2 | `vaultSecret`, `vaultToken` | `@initHcpVault` | `vaultToken` |
+| doppler 2.0.2 | `doppler`, `dopplerBulk` | `@initDoppler` | `dopplerServiceToken` |
+| aws-secrets 1.3.0 | `awsSecret`, `awsParam` (SSM Parameter Store) | `@initAws` | `awsAccessKey`, `awsSecretKey` |
+
+Verified semantics, and what EnvBridge does with them:
+
+| Function / decorator | varlock | EnvBridge |
+|---|---|---|
+| `op(ref)`, `op(id, ref)`, `allowMissing=` | 1–2 args, 2 = static instance first; `allowMissing` on the call wins over `@initOp(allowMissing=)` (also `false`) | Same; the `op://` text is the reference; `?attribute=otp` refused |
+| `@initOp(...)` | `account`, `connectHost` (static), `allowMissing`, `cacheTtl`; credentials `token`, `connectToken`, `allowAppAuth`, `useCliWithServiceAccount` | `connectHost` selects the 1Password **Connect** connection with that URL (fails without one); `account` prefers a connection with that account option; credentials never read |
+| `infisical()`, `(name)`, `(name, path)`, `(id, name)`, `(id, name, path)`, `allowMissing=` | 0–3 args; with 2, any **static** first argument is the instance (so the README's `infisical("KEY", "/path")` fails in 2.1.3); call `allowMissing` wins over init's | 2 args: instance only when declared (deliberate, see below); call `allowMissing` wins over init's |
+| `@initInfisical(...)` | `projectId`, `environment`, `secretPath` (static), `siteUrl`, `allowMissing`, `cacheTtl`; credentials `clientId`, `clientSecret`, `identityId`, `oidcToken` | `siteUrl` selects the connection; the rest map to the reference |
+| `vaultSecret([id,] "path#key", key=, raw=true)` | 0–2 args; field = `key=` > `#key` > item key; `raw` must be static `true`; without a field: one field → its value, else `JSON.stringify` of all; first segment = mount; `pathPrefix`, `defaultPath`; no `allowMissing` | Same, `raw=false` is `INVALID_CALL`; `raw=true` of a one-field secret gives that value (was always JSON); several fields: the stored JSON, types kept (`SecretEntry.jsonValue`) |
+| `vaultToken([id])` | The instance's client token | **Refused** (`CREDENTIAL`): EnvBridge never hands a sign-in token to a process (was a generic "unsupported") |
+| `@initHcpVault(...)` | `url` (required), `namespace`, `defaultPath`, `pathPrefix`, `cacheTtl`; credentials `token`, `roleId`, `secretId`, `jwtRole`, `jwtAuthPath`, `oidcToken` | `url` selects the connection |
+| `doppler()`, `doppler(name)`, `doppler(id, name)` | 0–2 args, 2 = static instance first; reads the config's `computed ?? raw` values; no `allowMissing`, no named args | Same shape as guessed before; a stray `allowMissing=` is now ignored (it used to make a missing secret undefined) |
+| `@initDoppler(...)` | `project`, `config` (both required), `cacheTtl`; credential `serviceToken` | `project`, `config` → `doppler://config:KEY?project=` |
+| `awsSecret()`, `("name")`, `("name#key")`, `("name", key="k")`, `(id, "name")` | 0–2 args, 2 = static instance first; first `#` splits; `key=` wins over `#key`; `namePrefix` prepended to the name; key lookup: an exact top-level key, else a **dot-separated path into nested JSON** (`#db.host`); no key: the raw `SecretString`; ARNs accepted; no `allowMissing` | Same, now with dotted paths (`VarlockLaunch.jsonPath`) and the name read **literally under any name layout** (`SecretProvider.referenceForLiteralName`: under `{env}/{project}` the name is split by the layout, a name it can't split is refused). Without a key: a plain string as is, a JSON secret as stored (types kept) |
+| `@initAws(...)` | `region` (required), `namePrefix`, `profile`, `cacheTtl`; credentials `accessKeyId`, `secretAccessKey`, `sessionToken`, `oidcRoleArn`, `oidcSessionName`, `oidcToken` | `region` narrows to that region's connections (fails without one); `profile` prefers a connection with that profile option |
+| `awsParam(...)` | SSM `GetParameter` (with decryption), names must start with `/`, `#key` / `key=` as `awsSecret` | **Unsupported, with its own message** (see below) |
+| `opLoadEnvironment`, `infisicalBulk(path=, tag=)`, `dopplerBulk()` | Return a JSON object for `@setValuesBulk(…)` | `BULK` with a message per function (see below); as an item value `UNSUPPORTED` / `BULK_ONLY` |
+
+**`awsParam()` (decision).** Refused at launch with "`awsParam()` reads AWS Systems Manager Parameter Store, which EnvBridge
+doesn't support: keep the value in AWS Secrets Manager and read it with `awsSecret(…)`, or set it on the run configuration"
+(`UnsupportedReason.SSM`). Adding read-only `GetParameter` was considered and left out: values a launch reads must come through a
+provider and a reference scheme (sources, masking, the launch summary, the production guard, *only the bound project*), and
+there is no Parameter Store provider; the connection's endpoint is Secrets Manager's (a VPC endpoint or custom URL can't be turned
+into the SSM one reliably); and it would need its own IAM permission and error handling. Not small, so not done.
+
+**Bulk loaders (decision).** `@setValuesBulk(…)` stays unsupported. varlock's semantics are a general mechanism (`format=json|env`,
+`createMissing`, `pick` / `omit` globs, `enabled`) whose values replace the definitions **of the decorator's own file** while higher
+layers still win; reproducing that in EnvBridge's layer merge for three loaders is more than a compatibility shim should carry, and
+a half-right version would put the wrong secret into a process. The refusal now says what to do per loader: `infisicalBulk()` →
+`infisical()` per variable or an EnvBridge scope import `infisical://*` (which imports every secret, not only declared ones);
+`dopplerBulk()` → `doppler()` or `doppler://*`; `opLoadEnvironment()` → 1Password Environments aren't read, use `op(…)`.
+`@setValuesBulk(…, enabled=false)` is skipped (varlock loads nothing either).
+
+**Plugin data types.** `EnvSpecType.PLUGIN` holds the eight types with the plugins' flags and checks: sensitive and internal
+`opServiceAccountToken` (must start with `ops_`), `opConnectToken`, `infisicalClientSecret`, `vaultToken`, `dopplerServiceToken`;
+public `infisicalClientId`, `awsAccessKey` (20 characters `A-Z0-9`); sensitive `awsSecretKey` (40 characters). As in varlock, a
+type's sensitivity ranks below `@sensitive` / `@public` and above `@defaultSensitive`, and its `internal` below `@internal`
+(`EnvSpecLayers`), so `DOPPLER_TOKEN` typed `dopplerServiceToken` is masked and not handed to the process.
 
 **Pure core (`core/varlock`, no platform dependencies).**
 
@@ -493,13 +544,16 @@ plugins (`@varlock/infisical-plugin` 2.1.3, `hashicorp-vault-plugin` 2.1.2, `1pa
   `Ref`, `${A:-d}` / `${A-d}` → `fallback(ref(A), "d")`, mixed text → `concat`, and `$(cmd)` → refused (varlock makes it `exec`).
   Unquoted `true` / `false` are booleans, `undefined` is no value. `PURE` = `concat`, `fallback`, `forEnv`, `eq`, `if`, `ifs`, `not`,
   `and`, `or`, `isEmpty`; `ref(NAME)`; `cache(x, …)` is `x`. `REFUSED` = `exec` (COMMAND), `keychain`, `varlock` (LOCAL_ENCRYPTION),
-  `generateOtp` (OTP). Anything else is `UNSUPPORTED` (`random*`, `remap`, `regex`, `domainFromUrl`, `awsParam`, `vaultToken`,
-  bulk loaders, other plugins' functions). Problems (`VarlockProblem`: code, key, args) carry names only.
-- Instance IDs: a secret function given its most arguments takes the instance first (`vaultSecret(id, ref)`, `op(id, ref)`,
-  `doppler(id, name)`, `awsSecret(id, name)`, `infisical(id, name, path)`). **`infisical(a, b)` deviates on purpose**: varlock
-  1.25.0 treats any static first argument as an instance, which contradicts its own README example `infisical("KEY", "/path")`;
-  EnvBridge treats `a` as an instance only when an `@initInfisical(id=a)` declares it, else as name and path. An ID no `@init…`
-  declares is `UNKNOWN_INSTANCE`.
+  `generateOtp` (OTP), `vaultToken` (CREDENTIAL). Anything else is `UNSUPPORTED` (`random*`, `remap`, `regex`, `domainFromUrl`,
+  other plugins' functions); `EXPLAINED` adds a reason for `awsParam` (`SSM`) and the bulk loaders used as values (`BULK_ONLY`).
+  Problems (`VarlockProblem`: code, key, args) carry names only.
+- Instance IDs: a secret function given its most arguments (`VarlockProvider.maxArgs`) takes the instance first, which must be
+  static (a literal without `$`, or single-quoted) (`vaultSecret(id, ref)`, `op(id, ref)`, `doppler(id, name)`,
+  `awsSecret(id, name)`, `infisical(id, name, path)`). **`infisical(a, b)` deviates on purpose**: `@varlock/infisical-plugin`
+  2.1.3 treats any static first argument as an instance (verified in its `dist`), which contradicts its own README example
+  `infisical("KEY", "/path")`; EnvBridge treats `a` as an instance only when an `@initInfisical(id=a)` declares it, else as name
+  and path. An ID no `@init…` declares is `UNKNOWN_INSTANCE`. Named arguments a plugin doesn't read (`VarlockProvider.namedArgs`)
+  are dropped, as varlock ignores them.
 - `VarlockEvaluator` evaluates lazily per item (memoized, cycles → `CYCLE`) with varlock's semantics: `concat` (undefined as ""),
   `fallback` (first value neither undefined nor ""), `forEnv` (needs a current environment, else `NO_ENVIRONMENT`), `eq` (strict),
   `if` / `ifs` / `not` / `and` / `or` (short-circuit, varlock truthiness), `isEmpty`. `ref` reads the varlock definitions first,
@@ -513,10 +567,13 @@ plugins (`@varlock/infisical-plugin` 2.1.3, `hashicorp-vault-plugin` 2.1.2, `1pa
   | Function | Reference |
   |---|---|
   | `infisical([name], [path])` | `infisical://[environment:][secretPath/]NAME?project=projectId` (`@initInfisical`); name defaults to the item; `allowMissing` (call or init) |
-  | `vaultSecret([ref], key=, raw=)` | `ref` = `path[#key]`, path defaults to `defaultPath`, `pathPrefix` prepended, first segment = mount; field = `key=` > `#key` > item name; `raw=true` → `vault://mount/path#*`, assembled as a JSON object of string values; `namespace` → `?namespace=` |
+  | `vaultSecret([ref], key=, raw=)` | `ref` = `path[#key]`, path defaults to `defaultPath`, `pathPrefix` prepended, first segment = mount; field = `key=` > `#key` > item name; `raw=true` → `vault://mount/path#*` (`Mapped.singleField`): one field gives its value, more the JSON object as stored (types kept); `namespace` → `?namespace=` |
   | `op(ref)` | the `op://` text, `?connection=` added for a mapped instance; `OnePasswordGrammar` refuses `?attribute=otp` |
   | `doppler([name])` | `doppler://config:NAME?project=project` |
-  | `awsSecret([ref], key=)` | `aws-sm://namePrefix+name#key`; without a key `#*`: a plain-string secret (one key named like the name's last segment) gives its string, otherwise the JSON of the fields |
+  | `awsSecret([ref], key=)` | `aws-sm://namePrefix+name#key`; a key with a dot also carries `Mapped.jsonPath` (tried when no top-level key has the whole name); without a key `#*`: a plain-string secret (one key named like the name's last segment) gives its string, otherwise the JSON of the fields |
+
+  `allowMissing` (call, else instance; varlock truthiness) only for `infisical()` and `op()` (`VarlockProvider.allowMissing`);
+  the missing-secret message of the others doesn't suggest it.
 
   `VarlockSecrets.call(reference, itemKey, init, instance)` is the inverse (`infisical()` when the secret has the item's name), or
   null when the instance can't name it (another environment / project than its `@init…`, Vault short references, AWS `#KEY`
@@ -537,10 +594,10 @@ plugins (`@varlock/infisical-plugin` 2.1.3, `hashicorp-vault-plugin` 2.1.2, `1pa
    stands for its reference. Plain values (`Text`) go to `Prepared.envs` (so `infisical://` references resolve as before),
    expressions to `VarlockPlan.definitions`. Keys set on the run configuration are skipped (they win).
 4. `@init…`: only `VarlockProvider.connectionArgs` are compiled (`projectId`, `environment`, `secretPath`, `siteUrl`,
-   `allowMissing`; `url`, `namespace`, `defaultPath`, `pathPrefix`; `account`; `project`, `config`; `region`, `namePrefix`).
-   `credentialArgs` are never evaluated; names they refer to become `credentialKeys` (exempt from `@required`), and a secret
-   written inline (`SECRET_CREDENTIALS`) adds a warning naming the decorator and argument. `@setValuesBulk` → `BULK`; `@plugin`
-   is ignored.
+   `allowMissing`; `url`, `namespace`, `defaultPath`, `pathPrefix`; `account`, `connectHost`, `allowMissing`; `project`,
+   `config`; `region`, `namePrefix`, `profile`). `credentialArgs` are never evaluated; names they refer to become `credentialKeys`
+   (exempt from `@required`), and a secret written inline (`SECRET_CREDENTIALS`) adds a warning naming the decorator and argument.
+   `ignoredArgs` (`cacheTtl`) are ignored. `@setValuesBulk` → `BULK` (unless `enabled=false`); `@plugin` is ignored.
 5. Decorators: `EnvSpecLayers.of(..., Defaults.VARLOCK, always = true)`: varlock's reading of unmarked files (required,
    sensitive), applied even when no file uses a decorator.
 
@@ -554,10 +611,14 @@ problems of a launch are collected into one `VarlockLaunchException` (a `SecretP
 `SecretsNotifications.varlockFailed` (one line per key and function, *Open <file>* at the item's line, *Retry*, *Settings*).
 
 Instance → connection (`VarlockLaunch.connectionFor`), chosen as least surprising: a server named in `@init…` (`siteUrl` of
-Infisical, `url` of Vault, `region` of AWS) selects the connection with that base URL / region, and **fails** (`NO_CONNECTION`)
-when there is none, as the project file's domain does: the file never makes EnvBridge talk to a new server. Otherwise a named
-instance uses the provider's connection whose name equals the ID (case-insensitive); otherwise the binding chooses (bound
-connection, else the provider's first), as for `scheme://` references. No extra setting.
+Infisical, `url` of Vault, `connectHost` of 1Password, matched among Connect connections) selects the connection with that base
+URL, and **fails** (`NO_CONNECTION`) when there is none, as the project file's domain does: the file never makes EnvBridge talk to
+a new server. AWS's `region` narrows to that region's connections, failing likewise. Among the rest, a named instance uses the
+connection whose name equals the ID (case-insensitive); else `account` (1Password) / `profile` (AWS) prefer a connection with
+that option, without failing when none has it (connections often leave them to the CLI's default); otherwise the binding chooses
+(bound connection, else the provider's first; with `region`, the region's first), as for `scheme://` references. No extra setting.
+`awsSecret()` names secrets literally: `SecretProvider.referenceForLiteralName` (AWS) re-splits the name by the connection's name
+layout, so a non-default layout reads the very secret varlock would.
 
 Results: a value made from secrets gets `Source.Varlock(functions, secrets)` (summary `[varlock infisical(): dev:/]`, prod
 guard environments, preview); a value made only of plain parts is `Source.Explicit`. `Result.partialSecretValues` holds every
@@ -572,17 +633,31 @@ else the usual binding comment; a function value isn't offered for extraction. `
 `ReferenceUpdater` for `.env` files) rewrites calls of the default instance whose secret was renamed or moved, when the target
 can still be named (`infisical("OLD")` → `infisical("NEW")`, a folder → `infisical("K", "/folder")`).
 
-Left out: `@setValuesBulk` (also `infisicalBulk`, `dopplerBulk`, `opLoadEnvironment`, Vault `raw=true` bulk), `random*`,
-`remap`, `regex`, `domainFromUrl`, `awsParam` (Parameter Store isn't a provider), `vaultToken`, directory imports, `@disable`,
-terminals, rewriting calls of named instances or with dynamic arguments, nested JSON in Vault `raw=true` (values are strings),
-varlock's process-environment precedence over file values (EnvBridge: the configuration wins, then files, then the IDE's
-environment for names no file defines).
+Left out: `@setValuesBulk` (also `infisicalBulk`, `dopplerBulk`, `opLoadEnvironment`; see the decision above), `random*`,
+`remap`, `regex`, `domainFromUrl`, `awsParam` (Parameter Store isn't a provider; see above), `vaultToken` (refused), directory
+imports, `@disable`, terminals, rewriting calls of named instances or with dynamic arguments, `null` fields in Vault `raw=true`
+and whole AWS secrets (they come back as `""`; varlock keeps `null`), key order of a whole AWS secret beyond what the JSON
+object keeps, binary AWS secrets (varlock decodes `SecretBinary` as UTF-8; EnvBridge refuses them), empty Infisical values
+(varlock 2.1.3 fails on them; EnvBridge passes ""), varlock's process-environment precedence over file values (EnvBridge: the
+configuration wins, then files, then the IDE's environment for names no file defines).
 
-Tests: `VarlockTest` (expansion, refusals, instance detection, mapping both ways, the editor finder, evaluation, cycles, rename
-edits), `VarlockPlatformTest` (a launch against `MockInfisical`, `MockVault` and `FakeOp` with `infisical()`, `vaultSecret()`,
-`op()`, `ref()`, `concat()`, `fallback()`, raw JSON, masking and sources; missing secrets, unknown Vault URL, varlock defaults;
-`exec()` refused through the runner with no request and no command run; `@import` with `pick`, outside paths, missing files;
-`@currentEnv` precedence; the mode off; inline credentials; editor references and extract).
+**Typed JSON.** Vault `raw=true` (several fields) and a whole AWS JSON secret pass the stored JSON through with its types, as
+varlock does (`{"port":5432}` stays a number). `SecretEntry.jsonValue` (default false) marks a value that is the JSON text of a
+non-string field; only the Vault provider (`VaultApi.readFields`, `isJson`) and the AWS client set it, other callers keep reading
+the same text as before. `VarlockLaunch.json` rebuilds the object from it (a marked value that doesn't parse stays a string), and
+an AWS dotted key only walks into a field marked as JSON, so a string holding JSON text isn't walked into, as in varlock. The
+whole value is masked as a secret like any other.
+
+Tests: `VarlockTest` (expansion, refusals and explained unsupported functions, instance detection for every plugin, named
+arguments, `allowMissing` precedence, mapping both ways, AWS dotted keys and `jsonPath`, the editor finder, evaluation, cycles,
+rename edits), `VarlockPlatformTest` (a launch against `MockInfisical`, `MockVault` and `FakeOp` with `infisical()`,
+`vaultSecret()`, `op()`, `ref()`, `concat()`, `fallback()`, raw JSON, masking and sources; missing secrets, unknown Vault URL,
+varlock defaults; `exec()` refused through the runner with no request and no command run; `@import` with `pick`, outside paths,
+missing files; `@currentEnv` precedence; the mode off; inline credentials; editor references and extract),
+`VarlockProvidersPlatformTest` (`doppler()` with instances against `MockDoppler`, `dopplerServiceToken` masked and internal;
+`awsSecret()` names, `#key`, `key=`, nested and dotted keys, plain and whole secrets, `namePrefix`, region mismatch and a
+`{env}/{project}` name layout against `MockAwsSecretsManager`; `awsParam()`, `vaultToken()` and the bulk loaders' messages,
+`enabled=false`).
 
 #### Editor support (`editor/varlock`)
 
@@ -605,14 +680,14 @@ scheme keys) are configurable on *Editor › Color Scheme › varlock (EnvBridge
 **Context** (`VarlockContext`, cached until any PSI changes): the file plus the `.env*` files of its directory (`.env.schema`,
 `.env`, `.env.local`, others, `.local` last) and the files or directories the headers `@import` (one level, relative paths only).
 It gives each key's definitions, a key's `@type` (the file's own, else the highest layer declaring one), and the plugins the
-headers load (`@initOp` / `@initInfisical` / `@initHcpVault`, or `@plugin(…)` whose package names 1Password, Infisical, Vault or
-OpenBao; any other `@plugin` or `@init…` marks "unknown plugins").
+headers load (`@initOp` / `@initInfisical` / `@initHcpVault` / `@initDoppler` / `@initAws`, or `@plugin(…)` whose package names
+1Password, Infisical, Vault, OpenBao, Doppler or `aws-secrets`; any other `@plugin` or `@init…` marks "unknown plugins").
 
 | Feature | Implementation |
 |---|---|
-| Completion | `EnvSpecDecoratorCompletionContributor` offers root decorators (with the plugins' `@init…`) in the header, item decorators below a divider or an item and after a value, both at the top of a file without header; deprecated ones are left out; `()` or `=` is inserted by how varlock writes the decorator. `VarlockCompletionContributor`: `@type=` names, type options (`string(startsWith=…)`, `number(min=…)`, …), decorator values (`true` / `false` / `infer` / `inferFromPrefix()`, functions after switches such as `@required=`), `$KEY` after `@currentEnv=`, function names in values and arguments (`VarlockCatalog.FUNCTIONS`: core and plugin, `()` inserted), enum values (and `true` / `false` for `boolean`) after `KEY=` from the key's `@type` in any layer, layered keys after `$`, `${` and in `ref(…)` |
+| Completion | `EnvSpecDecoratorCompletionContributor` offers root decorators (with the plugins' `@init…`) in the header, item decorators below a divider or an item and after a value, both at the top of a file without header; deprecated ones are left out; `()` or `=` is inserted by how varlock writes the decorator. `VarlockCompletionContributor`: `@type=` names (with the plugins' data types, `EnvSpecType.PLUGIN`, labelled with their plugin), parameter names inside a plugin's `@init…(` (`VarlockProvider.initArgs`, those already written left out, credentials labelled as never read; functions after `=`), type options (`string(startsWith=…)`, `number(min=…)`, …), decorator values (`true` / `false` / `infer` / `inferFromPrefix()`, functions after switches such as `@required=`), `$KEY` after `@currentEnv=`, function names in values and arguments (`VarlockCatalog.FUNCTIONS`: core and plugin, `()` inserted), enum values (and `true` / `false` for `boolean`) after `KEY=` from the key's `@type` in any layer, layered keys after `$`, `${` and in `ref(…)` |
 | Checks | `VarlockInspection` (*varlock rules in .env files*, WARNING): deprecated decorators (`@envFlag` → `@currentEnv`, `@redactLogs` → `@redact` with a rename fix, `@generateTypes` → `@generateTsTypes`, `@docsUrl` → `@docs`) and bare `/regex/` options, unknown functions (with a suggestion; silent when a header loads an unknown plugin, whose functions can't be known), plugin functions whose plugin no header loads, references to keys no layer defines (`VARLOCK_*` excepted), `@currentEnv` naming a missing key, `@import` of a missing file unless `allowMissing=true`, plain values that don't fit a `@type` of another layer (an invalid enum value in `.env`). Misplaced root / item decorators, `@required` + `@optional`, invalid types and same-file type mismatches stay with `EnvSpecInspection`, so nothing is reported twice |
-| Documentation | `VarlockDocumentationTargetProvider` (`DocumentationTargetProvider`, offset-based): decorators and functions, a short text from the bundle (`varlock.doc.*`) and a link to varlock's reference pages (anchors not checked against the live site) |
+| Documentation | `VarlockDocumentationTargetProvider` (`DocumentationTargetProvider`, offset-based): decorators and functions, a short text from the bundle (`varlock.doc.*`, plugin texts paraphrased from the plugins' READMEs; a plugin's `@init…` lists the parameters EnvBridge reads, the credentials it never reads and the ignored ones) and a link to varlock's reference pages or the plugin's page (`/plugins/<name>/`; anchors and the Doppler / AWS paths not checked against the live site) |
 | Navigation | `VarlockGotoDeclarationHandler`: `$KEY`, `${KEY}`, `ref(KEY)`, `@currentEnv=$KEY` to every definition in the layers (`.env.schema` first; a `FakePsiElement` navigating to the key's offset), `@import(./x)` to the file or directory |
 | Comments | `VarlockEnterHandler`: Enter at the end of a `#` comment line continues it with `# ` (same indentation); not after a divider or an empty `#`, nor when the language already continued it. Comment toggling is left to the file's language (a DotEnv plugin has it; plain text has none) |
 

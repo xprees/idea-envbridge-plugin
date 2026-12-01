@@ -17,8 +17,9 @@ import cz.xprees.secrets.editor.SecretKeyCompletionContributor
 
 /**
  * Completion in varlock mode ([VarlockMode]), beyond decorator names (see `EnvSpecDecoratorCompletionContributor`): `@type=`
- * names and their options (`string(startsWith=…)`), the values of decorators (`true`, `false`, `infer`, `forEnv()`, …), function
- * names in values and arguments (core functions and the 1Password, Infisical and Vault plugins'), the allowed values after
+ * names (the plugins' data types too) and their options (`string(startsWith=…)`), parameter names in a plugin's `@init…(`, the
+ * values of decorators (`true`, `false`, `infer`, `forEnv()`, …), function names in values and arguments (core functions and the
+ * 1Password, Infisical, Vault, Doppler and AWS plugins'), the allowed values after
  * `KEY=` when the key's `@type` (in any layer) is an `enum(…)`, and keys of the layered files after `$`, `${` and in `ref(…)`.
  */
 class VarlockCompletionContributor : CompletionContributor(), DumbAware {
@@ -39,6 +40,7 @@ object VarlockCompletion {
     private val REFERENCE = Regex("""\$\{?([A-Za-z0-9_]*)$""")
     private val TYPE_NAME = Regex("""@type=([A-Za-z]*)$""")
     private val TYPE_OPTION = Regex("""@type=([A-Za-z]+)\(([^()]*)$""")
+    private val INIT_ARGUMENT = Regex("""@(init[A-Z][A-Za-z0-9]*)\(([^()]*)$""")
     private val DECORATOR_VALUE = Regex("""@([A-Za-z][A-Za-z0-9_]*)=([A-Za-z]*)$""")
     private val ARGUMENT = Regex("""[(,=]\s*([A-Za-z0-9_]*)$""")
     private val ITEM = Regex("""^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.\-]*)\s*=(.*)$""")
@@ -108,7 +110,26 @@ object VarlockCompletion {
     private fun decoratorComment(comment: String, context: VarlockContext, result: CompletionResultSet): Boolean {
         TYPE_NAME.find(comment)?.let { match ->
             val matching = result.withPrefixMatcher(match.groupValues[1])
-            VarlockCatalog.TYPES.forEach { matching.addElement(LookupElementBuilder.create(it).withTypeText(SecretsBundle.message("varlock.completion.type"), true)) }
+            VarlockCatalog.TYPES.forEach { type ->
+                val text = VarlockCatalog.typePlugin(type)?.let { SecretsBundle.message("varlock.completion.type.plugin", SecretsBundle.message(it.nameKey)) }
+                    ?: SecretsBundle.message("varlock.completion.type")
+                matching.addElement(LookupElementBuilder.create(type).withTypeText(text, true))
+            }
+            return true
+        }
+        // A plugin's @init…(: its parameter names where a name goes, functions after `=`
+        INIT_ARGUMENT.find(comment)?.let { match ->
+            val decorator = match.groupValues[1]
+            val parameters = VarlockCatalog.initParameters(decorator) ?: return@let
+            val current = match.groupValues[2].substringAfterLast(',').trimStart()
+            if ('=' in current) return@let
+            if (current.any { !it.isLetterOrDigit() && it != '_' }) return false
+            val written = match.groupValues[2].split(',').mapNotNull { it.substringBefore('=', "").trim().takeIf(String::isNotEmpty) }.toSet()
+            val matching = result.withPrefixMatcher(current)
+            for (parameter in parameters.filter { it !in written }) {
+                val text = SecretsBundle.message(if (VarlockCatalog.isCredential(decorator, parameter)) "varlock.completion.parameter.credential" else "varlock.completion.parameter", decorator)
+                matching.addElement(LookupElementBuilder.create("$parameter=").withPresentableText(parameter).withTypeText(text, true))
+            }
             return true
         }
         TYPE_OPTION.find(comment)?.let { match ->

@@ -234,14 +234,15 @@ jobs:
             {"ide":"DataGrip","version":"2026.1.5","datagrip":"2026.1.5"},
             {"ide":"DataGrip","version":"2026.3","datagrip":"2026.3"},
             {"ide":"Rider","version":"2026.1.5","rider":"2026.1.5"},
-            {"ide":"Rider","version":"2026.2.3","rider":"2026.2.3"}]}'
+            {"ide":"Rider","version":"2026.2.3","rider":"2026.2.3"},
+            {"ide":"Rider","version":"2026.3","rider":"2026.3"}]}'
           || '{"include":[
             {"ide":"IDEA","version":"2026.3","idea":"2026.3"},
             {"ide":"WebStorm","version":"2026.3","webstorm":"2026.3"},
             {"ide":"PyCharm","version":"2026.3","pycharm":"2026.3"},
             {"ide":"GoLand","version":"2026.3","goland":"2026.3"},
             {"ide":"DataGrip","version":"2026.3","datagrip":"2026.3"},
-            {"ide":"Rider","version":"2026.2.3","rider":"2026.2.3"}]}'
+            {"ide":"Rider","version":"2026.3","rider":"2026.3"}]}'
         ) }}
     steps:
 

@@ -3,6 +3,7 @@ package cz.xprees.secrets.core.varlock
 import cz.xprees.secrets.core.envspec.EnvSpecValue
 import cz.xprees.secrets.core.varlock.VarlockProblem.Code
 import cz.xprees.secrets.core.varlock.VarlockProblem.RefusalReason
+import cz.xprees.secrets.core.varlock.VarlockProblem.UnsupportedReason
 
 /**
  * Turns env-spec values ([EnvSpecValue], from `EnvSpecParser`) into [VarlockExpr]s, as varlock 1.25.0 reads them:
@@ -12,7 +13,8 @@ import cz.xprees.secrets.core.varlock.VarlockProblem.RefusalReason
  *   expanded. `$(command)` would be `exec(command)` and is refused;
  * - unquoted `true` / `false` are booleans, unquoted `undefined` is no value;
  * - functions: see [PURE], [REFUSED] and the secret functions of [VarlockProvider]; `cache(x, …)` is just `x` (EnvBridge doesn't
- *   cache values across launches); every other function is unsupported.
+ *   cache values across launches); every other function is unsupported, some with a reason ([EXPLAINED]: `awsParam`, the bulk
+ *   loaders).
  *
  * Problems are collected, never thrown; they hold names, never values.
  */
@@ -126,23 +128,25 @@ class VarlockCompiler(
                 VarlockExpr.Pure(name, positional.map { node(it, key) })
             }
 
-            else -> throw Failed(VarlockProblem(Code.UNSUPPORTED, key, listOf("$name()")))
+            else -> throw Failed(VarlockProblem(Code.UNSUPPORTED, key, listOfNotNull("$name()", EXPLAINED[name]?.name)))
         }
     }
 
     private fun secret(provider: VarlockProvider, call: EnvSpecValue.Call, key: String): VarlockExpr {
         val name = call.name
         val positional = call.positional
-        val max = if (provider == VarlockProvider.INFISICAL) 3 else 2
+        val max = provider.maxArgs
         if (positional.size > max) throw invalid(key, name, "expects at most $max arguments")
         if (provider == VarlockProvider.ONEPASSWORD && positional.isEmpty()) throw invalid(key, name, "expects an op:// reference")
-        val first = (positional.firstOrNull() as? EnvSpecValue.Literal)?.takeIf { '$' !in it.value }?.value
+        // varlock's "static" value: a literal that isn't expanded (no $, or single-quoted)
+        val first = (positional.firstOrNull() as? EnvSpecValue.Literal)?.takeIf { it.quote == "'" || '$' !in it.value }?.value
         val declared = instances[provider].orEmpty()
-        // The instance ID comes first when the function is given its most arguments. infisical("KEY", "/path") and
-        // infisical(dev, "KEY") both have two: the first is an instance only when an @initInfisical declares it
+        // The instance ID comes first when the function is given its most arguments (varlock requires it to be static).
+        // infisical("KEY", "/path") and infisical(dev, "KEY") both have two: varlock 2.1.3 reads any static first argument as an
+        // instance (contradicting its README's infisical("KEY", "/path")); EnvBridge reads it as one only when an
+        // @initInfisical(id=…) declares it, else as name and path
         val instance = when {
-            positional.size == max && provider != VarlockProvider.INFISICAL -> first ?: throw invalid(key, name, "expects the instance ID first")
-            positional.size == 3 -> first ?: throw invalid(key, name, "expects the instance ID first")
+            positional.size == max -> first ?: throw invalid(key, name, "expects the instance ID first")
             positional.size == 2 && provider == VarlockProvider.INFISICAL && first != null && first in declared -> first
             else -> null
         }
@@ -150,7 +154,13 @@ class VarlockCompiler(
             throw Failed(VarlockProblem(Code.UNKNOWN_INSTANCE, key, listOf("$name()", instance)))
         }
         val rest = if (instance != null) positional.drop(1) else positional
-        val named = call.args.filter { it.key != null }.associate { it.key!! to node(it.value, key) }
+        // Named arguments the plugin doesn't read are ignored, as varlock does
+        val namedArgs = call.args.filter { it.key != null && it.key in provider.namedArgs }
+        // vaultSecret: raw must be the literal true (varlock: "Expected raw=true")
+        namedArgs.firstOrNull { it.key == "raw" }?.let { raw ->
+            if ((raw.value as? EnvSpecValue.Literal)?.let { it.quote == null && it.value == "true" } != true) throw invalid(key, name, "expects raw=true")
+        }
+        val named = namedArgs.associate { it.key!! to node(it.value, key) }
         return VarlockExpr.Secret(SecretCall(name, provider, instance ?: DEFAULT_INSTANCE, rest.map { node(it, key) }, named, key))
     }
 
@@ -179,6 +189,12 @@ class VarlockCompiler(
             "keychain" to RefusalReason.KEYCHAIN,
             "varlock" to RefusalReason.LOCAL_ENCRYPTION,
             "generateOtp" to RefusalReason.OTP,
+            // @varlock/hashicorp-vault-plugin: the client token itself
+            "vaultToken" to RefusalReason.CREDENTIAL,
         )
+
+        /** Unsupported functions whose message says why and what to use instead. */
+        val EXPLAINED: Map<String, UnsupportedReason> = mapOf("awsParam" to UnsupportedReason.SSM) +
+            VarlockProvider.BULK_FUNCTIONS.associateWith { UnsupportedReason.BULK_ONLY }
     }
 }

@@ -96,7 +96,9 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
         val current = parse(value)
         val comment = AwsMemory.listing(id)?.byName?.get(name)?.description.orEmpty()
         val fields = current.fields ?: return listOf(entry(scope, scope.environment, current.plain.orEmpty(), comment))
-        return fields.entrySet().map { (key, value) -> entry(scope, key, textOf(value), comment) }
+        return fields.entrySet().map { (key, value) ->
+            entry(scope, key, textOf(value), comment, json = value != null && !value.isJsonNull && !(value.isJsonPrimitive && value.asJsonPrimitive.isString))
+        }
     }
 
     /** Reads the secrets of [scopes] ahead in `BatchGetSecretValue` requests of up to 20, for the reads that follow. */
@@ -113,8 +115,8 @@ class AwsClient(private val connection: SecretConnection) : SecretsClient {
         }
     }
 
-    private fun entry(scope: SecretScope, key: String, value: String, comment: String) =
-        SecretEntry(key = key, value = SecretValue(value), comment = comment, path = "/", environment = scope.environment, id = key)
+    private fun entry(scope: SecretScope, key: String, value: String, comment: String, json: Boolean = false) =
+        SecretEntry(key = key, value = SecretValue(value), comment = comment, path = "/", environment = scope.environment, id = key, jsonValue = json)
 
     // ---- Reading with few requests ----------------------------------------------------------------------------------------
 

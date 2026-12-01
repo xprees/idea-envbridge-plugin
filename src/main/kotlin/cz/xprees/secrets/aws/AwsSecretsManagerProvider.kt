@@ -53,6 +53,22 @@ class AwsSecretsManagerProvider : SecretProvider {
         return "$console/secret?name=$name&region=$region"
     }
 
+    /**
+     * A reference built from a literal secret name (split at the last `/`, as [AwsGrammar] does) as [connection] reads that name:
+     * under a name layout other than the default, the name is split by the layout instead, so `awsSecret("prod/myapp")` reads
+     * the secret `prod/myapp` also under `{env}/{project}`. A name the layout can't split is refused.
+     */
+    override fun referenceForLiteralName(connection: SecretConnection, reference: cz.xprees.secrets.core.reference.SecretReference): cz.xprees.secrets.core.reference.SecretReference {
+        val project = reference.projectId ?: return reference
+        val environment = reference.environment ?: return reference
+        val layout = AwsNameLayout.of(connection)
+        if (layout.isDefault) return reference
+        val name = AwsSecretNames.join(project, environment)
+        val (layoutProject, layoutEnvironment) = layout.split(name)
+            ?: throw IllegalArgumentException("names the secret $name, which doesn't follow the name layout ${layout.template} of the connection '${connection.name}'")
+        return reference.copy(projectId = layoutProject, environment = layoutEnvironment)
+    }
+
     /** Drops the values read ahead (and, for all connections, the listings); see [AwsMemory]. */
     override fun forget(connectionId: String?) = AwsMemory.forget(connectionId)
 

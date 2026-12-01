@@ -16,10 +16,13 @@ import cz.xprees.secrets.core.reference.SecretReference
  * |---|---|
  * | `infisical()`, `infisical("KEY")`, `infisical("KEY", "/path")`, `infisical(id, "KEY"[, "/path"])` | `infisical://[env:][path/]KEY?project=` with `environment`, `projectId` and `secretPath` of `@initInfisical` |
  * | `vaultSecret("mount/path#field")`, `vaultSecret("mount/path", key="F")`, `vaultSecret("mount/path")` (field = item name), `vaultSecret()` (`defaultPath`) | `vault://mount/path#field?namespace=` (`pathPrefix`, `defaultPath`, `namespace` of `@initHcpVault`) |
- * | `vaultSecret("mount/path", raw=true)` | every field of the secret, as a JSON object |
+ * | `vaultSecret("mount/path", raw=true)` | every field of the secret, as a JSON object (a single field: its value) |
  * | `op(op://vault/item/field)`, `op(id, op://…)` | the `op://` reference itself |
  * | `doppler()`, `doppler("KEY")`, `doppler(id, "KEY")` | `doppler://config:KEY?project=` (`project`, `config` of `@initDoppler`) |
- * | `awsSecret()`, `awsSecret("name")`, `awsSecret("name#key")`, `awsSecret("name", key="k")` | `aws-sm://name#key` (`namePrefix` of `@initAws`); without a key the whole secret (a plain string, or its JSON) |
+ * | `awsSecret()`, `awsSecret("name")`, `awsSecret("name#key")`, `awsSecret("name#db.host")`, `awsSecret("name", key="k")`, `awsSecret(id, "name")` | `aws-sm://name#key` (`namePrefix` of `@initAws`); a dotted key is a path into nested JSON unless a top-level key has that name; without a key the whole secret (a plain string, or its JSON) |
+ *
+ * `allowMissing` exists only for `infisical()` and `op()` (on the function, else on the instance); the other plugins always
+ * fail on a missing secret.
  */
 object VarlockSecrets {
 
@@ -27,10 +30,25 @@ object VarlockSecrets {
      * A secret function as an EnvBridge reference.
      *
      * @property whole the function reads a whole secret (Vault `raw=true`, AWS without a key): [reference] is a scope import of it
-     * @property plainKey for [whole]: the key a plain-string secret has (AWS: the last segment of its name)
+     * @property plainKey for [whole]: the key a plain-string secret has (AWS: the last segment of its name), whose value is the
+     *   secret's value
+     * @property singleField for [whole]: a secret with a single field is that field's value (Vault `raw=true`, as the plugin's
+     *   `extractValueFromSecretData` does), otherwise a JSON object of all fields
+     * @property jsonPath AWS: the key as a dot-separated path into nested JSON (`#db.host`), used when no top-level key has the
+     *   whole name (the plugin's `lookupJsonKey`: an exact top-level key wins)
      * @property allowMissing a missing secret is undefined instead of an error
      */
-    data class Mapped(val reference: SecretReference, val whole: Boolean = false, val plainKey: String? = null, val allowMissing: Boolean = false)
+    data class Mapped(
+        val reference: SecretReference,
+        val whole: Boolean = false,
+        val plainKey: String? = null,
+        val singleField: Boolean = false,
+        val jsonPath: List<String>? = null,
+        val allowMissing: Boolean = false,
+    )
+
+    /** varlock's truthiness of an evaluated argument as text (`allowMissing=forEnv(dev)`): undefined, `false` and "" are false. */
+    private fun truthy(text: String?): Boolean = text != null && text != "" && text != "false"
 
     /**
      * Maps a secret function call to a reference.
@@ -50,6 +68,8 @@ object VarlockSecrets {
         connection: String? = null,
     ): Mapped {
         require(args.none { it == null }) { "an argument has no value (a variable it refers to is not set)" }
+        var awsName: String? = null
+        var awsKey: String? = null
         val text = when (provider) {
             VarlockProvider.INFISICAL -> {
                 val key = args.getOrNull(0) ?: itemKey
@@ -103,23 +123,33 @@ object VarlockSecrets {
             }
 
             VarlockProvider.AWS -> {
+                // "name#key": the first # splits; namePrefix is prepended to the name only
                 val ref = args.getOrNull(0) ?: itemKey
                 val name = init["namePrefix"].orEmpty() + ref.substringBefore('#')
                 require(name.isNotBlank()) { "names no secret" }
-                val key = named["key"] ?: ref.substringAfter('#', "").ifEmpty { null }
-                "aws-sm://" + encodeAwsName(name) + "#" + (key?.let(ReferenceSyntax::encodeSegment) ?: "*") +
+                // key= wins over #key; an empty key reads the whole secret
+                val key = (if ("key" in named) named["key"] else ref.substringAfter('#', ""))?.ifEmpty { null }
+                awsName = name
+                awsKey = key
+                "aws-sm://" + encodeAwsName(name) + "#" + (key?.let(::encodeAwsKey) ?: "*") +
                     ReferenceSyntax.formatQuery(listOfNotNull(connection?.let { "connection" to it }))
             }
         }
         val reference = SecretReference.parse(text, listOf(provider.scheme)) ?: throw IllegalArgumentException("is not a ${provider.scheme} reference")
-        val allowMissing = named["allowMissing"] == "true" || init["allowMissing"] == "true"
+        // A function's allowMissing wins over its instance's (also allowMissing=false); only Infisical and 1Password have it
+        val allowMissing = provider.allowMissing && if ("allowMissing" in named) truthy(named["allowMissing"]) else truthy(init["allowMissing"])
         return when {
-            provider == VarlockProvider.VAULT && reference.key == null -> Mapped(reference, whole = true, allowMissing = allowMissing)
+            provider == VarlockProvider.VAULT && reference.key == null -> Mapped(reference, whole = true, singleField = true, allowMissing = allowMissing)
             provider == VarlockProvider.AWS && reference.key == null ->
-                Mapped(reference, whole = true, plainKey = (init["namePrefix"].orEmpty() + (args.getOrNull(0) ?: itemKey)).substringAfterLast('/'), allowMissing = allowMissing)
+                Mapped(reference, whole = true, plainKey = awsName?.substringAfterLast('/'), allowMissing = allowMissing)
+            provider == VarlockProvider.AWS && awsKey != null && '.' in awsKey!! ->
+                Mapped(reference, jsonPath = awsKey!!.split('.'), allowMissing = allowMissing)
             else -> Mapped(reference, allowMissing = allowMissing)
         }
     }
+
+    /** An AWS JSON key in a reference: `*` would be a scope import, so a key called `*` is written `%2A` (as `AwsGrammar` does). */
+    private fun encodeAwsKey(key: String): String = if (key == "*" || key == "**") key.replace("*", "%2A") else ReferenceSyntax.encodeSegment(key)
 
     /**
      * The varlock function that reads [reference] as the value of item [itemKey], in the form a person would write it
@@ -201,7 +231,8 @@ object VarlockSecrets {
 
     /**
      * The secret functions of [text] (a `.env` file) that map to a single secret with static arguments: those whose arguments
-     * or `@init…` values depend on other variables are left out, as are whole-secret reads. `op(…)` is left out as well: its
+     * or `@init…` values depend on other variables are left out, as are whole-secret reads and AWS keys with a dot (a path into
+     * nested JSON). `op(…)` is left out as well: its
      * `op://` reference is found as a reference already. The connection of a named instance is unknown here: such references
      * carry the instance ID as their connection.
      */
@@ -234,7 +265,8 @@ object VarlockSecrets {
         val init = inits[secret.provider to secret.instance].orEmpty()
         val connection = secret.instance.takeIf { it != DEFAULT_INSTANCE }
         val mapped = runCatching { map(secret.provider, itemKey, args, named, init, connection) }.getOrNull() ?: return null
-        if (mapped.whole) return null
+        // Whole secrets and AWS dotted keys (perhaps a path into nested JSON) aren't a single listed secret
+        if (mapped.whole || mapped.jsonPath != null) return null
         return Found(itemKey, secret.provider, secret.instance, call.range.first, call.range.last + 1, mapped.reference, init)
     }
 

@@ -80,6 +80,15 @@ interface SecretProvider {
      */
     fun referencedProject(connection: SecretConnection, reference: SecretReference): String? = reference.projectId
 
+    /**
+     * [reference], built from a secret's literal name as the service knows it (varlock's `awsSecret("team/app")`), in the form
+     * [connection] reads that very name: by default [reference]. AWS maps the name through the connection's name layout, since
+     * its references name projects and environments, not names. Must not do I/O.
+     *
+     * @throws IllegalArgumentException with a message naming the secret (never a value) when [connection] can't read that name
+     */
+    fun referenceForLiteralName(connection: SecretConnection, reference: SecretReference): SecretReference = reference
+
     /** Environment used when neither the binding nor a project file names one. */
     fun defaultEnvironment(connection: SecretConnection): String = "dev"
 

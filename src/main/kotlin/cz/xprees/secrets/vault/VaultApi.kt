@@ -105,7 +105,11 @@ class VaultApi(val http: VaultHttp) {
      * Fields of the secret at [path] of [mount] (KV v2: latest version). Null when there is no secret there (a folder only, or
      * the latest version is deleted). Values that aren't strings come back as JSON.
      */
-    fun read(token: String, namespace: String, mount: String, path: String, kv: Int = 2): Map<String, String>? {
+    fun read(token: String, namespace: String, mount: String, path: String, kv: Int = 2): Map<String, String>? =
+        readFields(token, namespace, mount, path, kv)?.entrySet()?.associate { (key, value) -> key to textOf(value) }
+
+    /** Like [read], with the fields as stored (types kept). */
+    fun readFields(token: String, namespace: String, mount: String, path: String, kv: Int = 2): JsonObject? {
         if (VaultHttp.path(path).isEmpty()) return null
         val response = http.send("GET", location(mount, path, kv, "data"), token, namespace)
         if (response.status == 404) {
@@ -115,7 +119,7 @@ class VaultApi(val http: VaultHttp) {
         if (!response.isSuccess) throw VaultHttp.failure(response, "Reading $mount${displayPath(path)}")
         val data = fieldsOf(response, kv)
         if (data == null || !data.isJsonObject) return null
-        return data.asJsonObject.entrySet().associate { (key, value) -> key to textOf(value) }
+        return data.asJsonObject
     }
 
     /**
@@ -381,5 +385,8 @@ class VaultApi(val http: VaultHttp) {
             value is JsonPrimitive && value.isString -> value.asString
             else -> value.toString()
         }
+
+        /** Whether [textOf] gives [value] as JSON text (anything but a string or null). */
+        fun isJson(value: JsonElement?): Boolean = value != null && value !is JsonNull && !(value is JsonPrimitive && value.isString)
     }
 }

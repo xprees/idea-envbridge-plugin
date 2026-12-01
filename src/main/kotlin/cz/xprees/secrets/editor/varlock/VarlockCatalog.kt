@@ -2,11 +2,13 @@ package cz.xprees.secrets.editor.varlock
 
 import cz.xprees.secrets.core.envspec.EnvSpecDecorators
 import cz.xprees.secrets.core.envspec.EnvSpecType
+import cz.xprees.secrets.core.varlock.VarlockProvider
 
 /**
- * What the varlock editor support knows about varlock 1.25.0: its functions (core and those of the 1Password, Infisical and
- * HashiCorp Vault plugins), the options of `@type` values, the values decorators take, deprecated decorators with their
- * replacements and where varlock documents each of them. Pure data; nothing here is ever evaluated.
+ * What the varlock editor support knows about varlock 1.25.0: its functions (core and those of the 1Password 2.0.7, Infisical
+ * 2.1.3, HashiCorp Vault 2.1.2, Doppler 2.0.2 and AWS 1.3.0 plugins), the plugins' `@init…` parameters and data types, the options
+ * of `@type` values, the values decorators take, deprecated decorators with their replacements and where varlock documents each
+ * of them. Pure data; nothing here is ever evaluated.
  */
 object VarlockCatalog {
 
@@ -17,11 +19,38 @@ object VarlockCatalog {
      * A varlock plugin: the [initDecorator] that configures it in the header (`@initOp(…)`), the words a `@plugin(…)` package
      * name contains when it loads it, and the bundle key of its display name.
      */
-    enum class Plugin(val initDecorator: String, val packageWords: List<String>, val nameKey: String) {
-        ONE_PASSWORD("initOp", listOf("1password", "onepassword"), "varlock.plugin.1password"),
-        INFISICAL("initInfisical", listOf("infisical"), "varlock.plugin.infisical"),
-        VAULT("initHcpVault", listOf("vault", "openbao"), "varlock.plugin.vault"),
+    enum class Plugin(val initDecorator: String, val packageWords: List<String>, val nameKey: String, val docsPath: String) {
+        ONE_PASSWORD("initOp", listOf("1password", "onepassword"), "varlock.plugin.1password", "1password"),
+        INFISICAL("initInfisical", listOf("infisical"), "varlock.plugin.infisical", "infisical"),
+        VAULT("initHcpVault", listOf("vault", "openbao"), "varlock.plugin.vault", "hashicorp-vault"),
+        DOPPLER("initDoppler", listOf("doppler"), "varlock.plugin.doppler", "doppler"),
+        AWS("initAws", listOf("aws-secrets"), "varlock.plugin.aws", "aws-secrets"),
+        ;
+
+        /** The provider EnvBridge resolves this plugin's functions with, which also lists the `@init…` parameters. */
+        val provider: VarlockProvider get() = VarlockProvider.ofInit(initDecorator)!!
     }
+
+    /** The parameters of a plugin's `@init…` decorator ([decorator]), or null for another decorator. */
+    fun initParameters(decorator: String): List<String>? = Plugin.entries.firstOrNull { it.initDecorator == decorator }?.provider?.initArgs
+
+    /** Whether [parameter] of `@init…` decorator [decorator] is a credential or sign-in setting (never read by EnvBridge). */
+    fun isCredential(decorator: String, parameter: String): Boolean = VarlockProvider.ofInit(decorator)?.credentialArgs?.contains(parameter) == true
+
+    /** The plugin that registers data type [name] (`@type=dopplerServiceToken`), or null. */
+    fun typePlugin(name: String): Plugin? = PLUGIN_TYPES[name]
+
+    /** The plugins' data types, from each plugin's `registerDataType` calls. */
+    private val PLUGIN_TYPES: Map<String, Plugin> = mapOf(
+        "opServiceAccountToken" to Plugin.ONE_PASSWORD,
+        "opConnectToken" to Plugin.ONE_PASSWORD,
+        "infisicalClientId" to Plugin.INFISICAL,
+        "infisicalClientSecret" to Plugin.INFISICAL,
+        "vaultToken" to Plugin.VAULT,
+        "dopplerServiceToken" to Plugin.DOPPLER,
+        "awsAccessKey" to Plugin.AWS,
+        "awsSecretKey" to Plugin.AWS,
+    )
 
     /** A function usable in values: its [name], the arguments shown in completion ([signature]) and where it comes from. */
     data class Function(val name: String, val signature: String, val source: Source, val plugin: Plugin? = null)
@@ -52,12 +81,16 @@ object VarlockCatalog {
         Function("varlock", "(…)", Source.CORE),
         Function("keychain", "(…)", Source.CORE),
         Function("inferFromPrefix", "(PREFIX)", Source.CORE),
-        Function("op", "(op://vault/item/field)", Source.PLUGIN, Plugin.ONE_PASSWORD),
-        Function("opLoadEnvironment", "(id)", Source.PLUGIN, Plugin.ONE_PASSWORD),
-        Function("infisical", "(key, path)", Source.PLUGIN, Plugin.INFISICAL),
+        Function("op", "(op://vault/item/field, allowMissing=)", Source.PLUGIN, Plugin.ONE_PASSWORD),
+        Function("opLoadEnvironment", "(environmentId)", Source.PLUGIN, Plugin.ONE_PASSWORD),
+        Function("infisical", "(name, path, allowMissing=)", Source.PLUGIN, Plugin.INFISICAL),
         Function("infisicalBulk", "(path=, tag=)", Source.PLUGIN, Plugin.INFISICAL),
-        Function("vaultSecret", "(\"path#key\")", Source.PLUGIN, Plugin.VAULT),
+        Function("vaultSecret", "(\"path#key\", key=, raw=)", Source.PLUGIN, Plugin.VAULT),
         Function("vaultToken", "()", Source.PLUGIN, Plugin.VAULT),
+        Function("doppler", "(name)", Source.PLUGIN, Plugin.DOPPLER),
+        Function("dopplerBulk", "()", Source.PLUGIN, Plugin.DOPPLER),
+        Function("awsSecret", "(\"name#key\", key=)", Source.PLUGIN, Plugin.AWS),
+        Function("awsParam", "(\"/path#key\", key=)", Source.PLUGIN, Plugin.AWS),
     )
 
     private val BY_NAME = FUNCTIONS.associateBy { it.name }
@@ -88,7 +121,7 @@ object VarlockCatalog {
     val RENAMEABLE_DEPRECATIONS: Set<String> = setOf("redactLogs")
 
     /** The type names `@type=` completes. */
-    val TYPES: List<String> = EnvSpecType.CHECKED + EnvSpecType.UNCHECKED.sorted()
+    val TYPES: List<String> = EnvSpecType.CHECKED + EnvSpecType.UNCHECKED.sorted() + EnvSpecType.PLUGIN.keys
 
     /** The options of a type's call form (`string(startsWith=…)`), by type name. */
     val TYPE_OPTIONS: Map<String, List<String>> = mapOf(
@@ -128,12 +161,13 @@ object VarlockCatalog {
         if (isRootDecorator(name)) "$DOCS/reference/root-decorators/#${name.lowercase()}" else "$DOCS/reference/item-decorators/#${name.lowercase()}"
 
     /** varlock's documentation of a function. */
-    fun functionDocsUrl(function: Function): String = when (function.plugin) {
-        Plugin.ONE_PASSWORD -> "$DOCS/plugins/1password/"
-        Plugin.INFISICAL -> "$DOCS/plugins/infisical/"
-        Plugin.VAULT -> "$DOCS/plugins/hashicorp-vault/"
+    fun functionDocsUrl(function: Function): String = when (val plugin = function.plugin) {
         null -> "$DOCS/reference/functions/#${function.name.lowercase()}"
+        else -> pluginDocsUrl(plugin)
     }
+
+    /** varlock's page of [plugin] (`/plugins/doppler/`, …; the Doppler and AWS paths follow the others' pattern, not checked live). */
+    fun pluginDocsUrl(plugin: Plugin): String = "$DOCS/plugins/${plugin.docsPath}/"
 
     private const val DOCS = "https://varlock.dev"
 
