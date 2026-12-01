@@ -484,8 +484,8 @@ On top of it, still pure:
 Which launches: those EnvBridge already took (references) and, new, configurations whose env files use a `NATIVE` decorator
 (`EnvFileReferences.usesDecorators`, checked in `canRun`; parsed files are cached by modification time). Projects whose files
 use none of them launch exactly as before. *Apply env-spec decorators of .env files at launch* (`envSpecDecorators`, on) turns
-it all off. The files: attached env files, the program's own `.env` / `.env.local` (Node.js tools) and a `.env.schema` next to
-either (its decorators only, unless layered). For the program's own files, EnvBridge only checks and masks: the program loads
+it all off. The files: attached env files, the program's own files (Node.js tools: those its tool loads, see *The tool's own
+files* below, else `.env` / `.env.local`) and a `.env.schema` next to either (its decorators only, unless layered). For the program's own files, EnvBridge only checks and masks: the program loads
 them itself, so `@internal` can't keep a key from it there.
 
 Not covered: terminals (they don't read `.env` files); without the varlock mode also varlock's `@import`, `@currentEnv`,
@@ -500,6 +500,33 @@ directory, and an attached `.env` brings the same siblings along. `[env]` is the
 bar, project file, default); a name that isn't a plain file name part (`../x`) is ignored. With layering EnvBridge passes **all**
 variables of these files (references resolved; the configuration's values still win) and detaches an attached file it expanded.
 From `.env.schema` only static values count (defaults): undefined items and function calls are not passed on.
+
+### The tool's own files (layering off)
+
+Without layering, EnvBridge resolves references in exactly the files the launched tool loads by itself ("follow the framework"),
+and only references are passed, as before: the tool reads the plain values itself. `EnvPatcher.dotenvCommand(profile)` gives
+the command line (`NpmEnvPatcher`: the scripts of *Run script* / `start` / `test` from `package.json`, read with a
+modification-time cache, through `DotenvTools.npmCommand`, which expands scripts that only run another script — `npm run x`,
+`pnpm x`, `yarn x`, `bun run x`, three levels deep — and appends the configuration's arguments, those after `--` when there is
+one since npm keeps the earlier ones; `NodeJsEnvPatcher`: `node <node options> <file> <application parameters>`), and the pure
+`DotenvTools.detect(command, configuredEnv)` tokenizes it like a POSIX shell, splits it at `&&` / `||` / `;` / `|`, skips
+assignments (`NODE_ENV=test`), runners (`npx`, `bunx`, `cross-env`, `pnpm exec`, `yarn dlx`, `pnpm vite`) and `node` with its
+options, and recognises the first segment it can (`EnvFileReferences.dotenvTool`, used by `dotenvFiles`):
+
+| Tool | Recognised as | Mode | Files, lowest precedence first |
+|---|---|---|---|
+| Vite | `vite`, `node_modules/.bin/vite`, `node_modules/vite/…` | `--mode x` / `-m x`; else development (`vite`, `dev`, `serve`, others), production (`build`, `preview`) | `.env`, `.env.local`, `.env.[mode]`, `.env.[mode].local` |
+| Next.js | `next` | `NODE_ENV=test` → test; `next` / `dev` → development; `build` / `start` → production; other subcommands: not recognised | `.env`, `.env.[mode]`, `.env.local` (not for test), `.env.[mode].local` |
+| Nuxt | `nuxt`, `nuxi`, `@nuxt/cli` | – | `--dotenv <file>` (relative to the directory), else `.env` |
+| Create React App | `react-scripts` | `start` → development, `build` → production, `test` → test | as Next.js |
+| dotenv-flow | `node -r` / `--require` / `--import dotenv-flow/config`, or a `node` (`tsx`, `ts-node`, `nodemon`) script when `package.json` depends on `dotenv-flow` | `NODE_ENV` (configuration or command), none without | `.env.defaults`, `.env`, `.env.local` (not for test), `.env.[NODE_ENV]`, `.env.[NODE_ENV].local` |
+
+A mode that isn't a plain file name part only drops the mode files. Unrecognised commands keep `.env` and `.env.local`. The
+file name mapping below applies on top: references in a mode file named after an environment of the bound project (`.env.production`) read that
+environment (`Prepared.variableEnvironments`), so `next start` resolves the references of `.env.production` against `prod` and the
+production guard asks. Not covered: `dotenv-cli` (`dotenv -e file -- cmd`), Vite's `envDir` and other config-file settings
+(`vite.config.*` isn't read), Astro / SvelteKit / Remix (Vite underneath, but their CLIs aren't recognised), Bun's own `.env`
+loading.
 
 ### .env templates (`.env.example` and friends)
 
@@ -516,7 +543,9 @@ Committed files that list the variables an app expects without real values. Pure
 - **Quiet**: `DotEnvLines.isSecretsFile` (a `.env` file that isn't a template) gates the plaintext-secret inspection, *Bind to
   Secret*, *Bind to Secret…* and *Extract Value to Secret Manager…*: a template is meant to be committed, so nothing there invites a
   binding or a secret. Completion, hints, hover and the missing-secret inspection stay (references in a template are harmless).
-- **Never read at launch**: the program's own files are `.env` / `.env.local` and the layers are `layerNames`, which drops an
+- **Never read at launch**: the program's own files are those its tool loads (*The tool's own files* above; a template only when
+  the command names it itself, as `nuxt dev --dotenv .env.example`)
+  or `.env` / `.env.local`, and the layers are `layerNames`, which drops an
   environment named like a template word (an environment `example` adds no `.env.example`). A template attached explicitly to a
   configuration (*Environment file(s)*) is the configuration's choice and is read like any attached file; EnvBridge never adds one.
 - **Required keys** (`DotEnvTemplates.keys`): a key without a value (`KEY=`, `KEY=""`, or only a binding comment) is required; a

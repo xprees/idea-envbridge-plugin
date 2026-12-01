@@ -3,8 +3,10 @@ package cz.xprees.secrets.run.node
 import com.intellij.execution.configuration.EnvironmentVariablesData
 import com.intellij.execution.configurations.RunConfiguration
 import com.intellij.execution.configurations.RunProfile
+import com.intellij.lang.javascript.buildTools.npm.rc.NpmCommand
 import com.intellij.lang.javascript.buildTools.npm.rc.NpmRunConfiguration
 import com.jetbrains.nodejs.run.NodeJsRunConfiguration
+import cz.xprees.secrets.run.DotenvTools
 import cz.xprees.secrets.run.EnvPatcher
 
 /** Node.js run configurations (also with Bun or Deno set as the interpreter). */
@@ -27,6 +29,15 @@ class NodeJsEnvPatcher : EnvPatcher {
 
     override fun dotenvDirectory(profile: RunProfile): String? =
         (profile as NodeJsRunConfiguration).workingDirectory?.takeIf { it.isNotBlank() } ?: basePathOf(profile)
+
+    // node [options] <file> [arguments]: node_modules/.bin/vite build, node -r dotenv-flow/config server.js
+    override fun dotenvCommand(profile: RunProfile): DotenvTools.Command? {
+        val configuration = profile as NodeJsRunConfiguration
+        val input = configuration.inputPath?.takeIf { it.isNotBlank() } ?: return null
+        val command = listOf("node", configuration.nodeOptions.orEmpty(), DotenvTools.quote(input), configuration.applicationParameters.orEmpty())
+            .filter { it.isNotBlank() }.joinToString(" ")
+        return DotenvTools.Command(command, packageJson(dotenvDirectory(profile)))
+    }
 }
 
 /** npm, pnpm, Yarn and Bun script run configurations (package.json scripts). */
@@ -54,6 +65,37 @@ class NpmEnvPatcher : EnvPatcher {
     override fun dotenvDirectory(profile: RunProfile): String? =
         (profile as NpmRunConfiguration).runSettings.packageJsonSystemDependentPath?.takeIf { it.isNotBlank() }
             ?.let { java.io.File(it).parent } ?: basePathOf(profile)
+
+    // The scripts' text from package.json (scripts they run expanded), with the configuration's arguments
+    override fun dotenvCommand(profile: RunProfile): DotenvTools.Command? {
+        val settings = (profile as NpmRunConfiguration).runSettings
+        val packageJson = packageJson(dotenvDirectory(profile)) ?: return null
+        val scripts = when (settings.command) {
+            NpmCommand.RUN_SCRIPT -> settings.scriptNames.orEmpty()
+            NpmCommand.START -> listOf("start")
+            NpmCommand.TEST -> listOf("test")
+            else -> emptyList()
+        }
+        val commands = scripts.mapNotNull { DotenvTools.npmCommand(packageJson, it, settings.arguments.orEmpty()) }
+        if (commands.isEmpty()) return null
+        return DotenvTools.Command(commands.joinToString(" && "), packageJson)
+    }
+}
+
+private class CachedText(val modified: Long, val size: Long, val text: String)
+
+private val packageJsonCache = java.util.concurrent.ConcurrentHashMap<java.nio.file.Path, CachedText>()
+
+/** The `package.json` in [directory] (read again only when it changes), or null without one. */
+private fun packageJson(directory: String?): String? {
+    val file = runCatching { java.nio.file.Path.of(directory ?: return null, "package.json") }.getOrNull() ?: return null
+    val modified = runCatching { java.nio.file.Files.getLastModifiedTime(file).toMillis() }.getOrNull() ?: return null
+    val size = runCatching { java.nio.file.Files.size(file) }.getOrDefault(0L)
+    if (size > 1024 * 1024) return null
+    packageJsonCache[file]?.takeIf { it.modified == modified && it.size == size }?.let { return it.text }
+    val text = runCatching { java.nio.file.Files.readString(file) }.getOrNull() ?: return null
+    packageJsonCache[file] = CachedText(modified, size, text)
+    return text
 }
 
 /**
