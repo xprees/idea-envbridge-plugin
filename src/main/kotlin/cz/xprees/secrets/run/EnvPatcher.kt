@@ -36,6 +36,12 @@ interface EnvPatcher {
      */
     fun dotenvDirectory(profile: RunProfile): String? = null
 
+    /**
+     * The command line the launch runs in [dotenvDirectory] (an npm script's text from `package.json`, a Node.js file with its
+     * arguments), so [DotenvTools] can tell which `.env` files its tool loads; null when unknown. Cheap: called from `canRun`.
+     */
+    fun dotenvCommand(profile: RunProfile): DotenvTools.Command? = null
+
     companion object {
         val EP_NAME: ExtensionPointName<EnvPatcher> = ExtensionPointName.create("cz.xprees.secrets.envPatcher")
 

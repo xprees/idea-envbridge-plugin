@@ -42,9 +42,10 @@ import java.util.concurrent.ConcurrentHashMap
  * - **Attached files** (a configuration's *Environment file(s)* option, or the *Environment file* field of Node.js and npm):
  *   when one holds references, the plugin reads the files itself, resolves the references, puts all their variables into the
  *   copy of the configuration and detaches the files from the copy, so the IDE doesn't load the unresolved values again.
- * - **The program's own `.env`** (Node.js tools such as Nuxt, Vite and Next.js read `.env` and `.env.local` from their
- *   directory by themselves, see [EnvPatcher.dotenvDirectory]): only its references are resolved and passed as process
- *   variables, which those tools keep over the file. Its other lines stay the program's business.
+ * - **The program's own `.env`** (Node.js tools such as Nuxt, Vite and Next.js read `.env` files from their directory by
+ *   themselves, see [EnvPatcher.dotenvDirectory]): the files its tool loads ([dotenvTool]: Vite's `.env.[mode]` files, Next.js
+ *   by its command, Nuxt's `--dotenv`, CRA, dotenv-flow), else `.env` and `.env.local`. Only their references are resolved and
+ *   passed as process variables, which those tools keep over the file. Their other lines stay the program's business.
  * - **Layered files** (setting *Layered .env files*, off by default): `.env.schema` < `.env` < `.env.local` < `.env.[env]` <
  *   `.env.[env].local`, `[env]` being the launch's environment ([layerEnvironment]) and its other names ([EnvFileNames]: built-in
  *   aliases such as `dev`/`development` or the project's table; [layerNames] gives the order). They replace the program's own
@@ -167,14 +168,26 @@ object EnvFileReferences {
     }
 
     /**
-     * The `.env` files the program of [profile] reads by itself (existing ones that aren't also attached); with [layeredFor],
-     * the layered files of that directory instead.
+     * The `.env` files the program of [profile] reads by itself (existing ones that aren't also attached): those its tool loads
+     * ([dotenvTool]: Vite's `.env.[mode]`, Next.js, Nuxt's `--dotenv`, …), else [DOTENV_NAMES]; with [layeredFor], the layered
+     * files of that directory instead.
      */
     fun dotenvFiles(profile: RunProfile, layeredFor: String? = null): List<Path> {
         val directory = dotenvDirectory(profile) ?: return emptyList()
         val attached = files(profile, layeredFor).toSet()
-        val names = if (layeredFor != null) layerNames(layeredFor.ifEmpty { null }, fileNames(profile)) else DOTENV_NAMES
+        val names = if (layeredFor != null) layerNames(layeredFor.ifEmpty { null }, fileNames(profile)) else dotenvTool(profile)?.files ?: DOTENV_NAMES
         return names.map { directory.resolve(it).normalize() }.filter { it !in attached && Files.isRegularFile(it) }
+    }
+
+    /**
+     * The tool [profile] runs and the `.env` files it loads by itself ([DotenvTools], from the npm script in `package.json` or
+     * the Node.js file and its arguments), or null when it isn't recognised.
+     */
+    fun dotenvTool(profile: RunProfile): DotenvTools.Detected? {
+        if (profile !is RunConfiguration) return null
+        val (patcher, configured) = EnvPatcher.find(profile) ?: return null
+        val command = runCatching { patcher.dotenvCommand(profile) }.getOrNull() ?: return null
+        return runCatching { DotenvTools.detect(command, configured) }.getOrNull()
     }
 
     private fun dotenvDirectory(profile: RunProfile): Path? {

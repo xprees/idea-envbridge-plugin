@@ -74,15 +74,24 @@ class EnvSpecPlatformTest : BasePlatformTestCase() {
         }
     }
 
-    private fun npm(envFile: Path? = null, packageDir: Path? = null, envs: Map<String, String> = emptyMap()): NpmRunConfiguration {
+    private fun npm(
+        envFile: Path? = null,
+        packageDir: Path? = null,
+        envs: Map<String, String> = emptyMap(),
+        packageJson: String = "{}",
+        script: String? = null,
+        arguments: String? = null,
+    ): NpmRunConfiguration {
         val type = ConfigurationTypeUtil.findConfigurationType("js.build_tools.npm")!!
         val template = type.configurationFactories.first().createTemplateConfiguration(project)
         val configuration = RunManager.getInstance(project).createConfiguration(template, template.factory!!).configuration as NpmRunConfiguration
         var builder = configuration.runSettings.toBuilder().setEnvData(EnvironmentVariablesData.create(envs, true, envFile?.toString()))
         if (packageDir != null) {
-            Files.writeString(packageDir.resolve("package.json"), "{}")
+            Files.writeString(packageDir.resolve("package.json"), packageJson)
             builder = builder.setPackageJsonPath(packageDir.resolve("package.json").toString())
         }
+        if (script != null) builder = builder.setCommand(com.intellij.lang.javascript.buildTools.npm.rc.NpmCommand.RUN_SCRIPT).setScriptNames(listOf(script))
+        if (arguments != null) builder = builder.setArguments(arguments)
         configuration.runSettings = builder.build()
         return configuration
     }
@@ -329,6 +338,66 @@ class EnvSpecPlatformTest : BasePlatformTestCase() {
         // A value set on the configuration is its own
         val (configured, _) = resolved(npm(envFile = dir.resolve(".env.production")), mapOf("DB" to "infisical://DB_PASSWORD"))
         assertThat(configured.variableEnvironments).doesNotContainKey("DB")
+    }
+
+    fun `test without layering references are resolved in the files the tool loads`() {
+        val dir = Files.createTempDirectory("envspec-tools")
+        val packageJson = """{"scripts":{"dev":"vite","build":"tsc -b && vite build --mode staging","start":"next start","test":"cross-env NODE_ENV=test next build","nuxt":"nuxt dev --dotenv .env.custom","other":"node server.js"}}"""
+        Files.writeString(dir.resolve(".env"), "BASE=infisical://API_KEY\n")
+        Files.writeString(dir.resolve(".env.local"), "LOCAL=infisical://API_KEY\n")
+        Files.writeString(dir.resolve(".env.development"), "DEV=infisical://DB_PASSWORD\nPLAIN=dev\n")
+        Files.writeString(dir.resolve(".env.production"), "PROD=infisical://DB_PASSWORD\n")
+        Files.writeString(dir.resolve(".env.staging"), "STAGING=infisical://API_KEY\n")
+        Files.writeString(dir.resolve(".env.test"), "TEST=infisical://API_KEY\n")
+        Files.writeString(dir.resolve(".env.custom"), "CUSTOM=infisical://API_KEY\n")
+        fun names(configuration: NpmRunConfiguration) = EnvFileReferences.dotenvFiles(configuration).map { it.fileName.toString() }
+
+        // vite: development mode
+        val dev = npm(packageDir = dir, packageJson = packageJson, script = "dev")
+        assertThat(EnvFileReferences.dotenvTool(dev)!!.tool).isEqualTo(cz.xprees.secrets.run.DotenvTools.Tool.VITE)
+        assertThat(names(dev)).containsExactly(".env", ".env.local", ".env.development")
+        val (devPrepared, devResolved) = resolved(dev)
+        // References only: the tool reads the plain values itself
+        assertThat(devPrepared.envs).containsOnlyKeys("BASE", "LOCAL", "DEV")
+        assertThat(devResolved.environment).containsEntry("DEV", "dev-pass").containsEntry("BASE", "dev-key")
+
+        // --mode from the script; arguments after -- too
+        assertThat(names(npm(packageDir = dir, packageJson = packageJson, script = "build"))).containsExactly(".env", ".env.local", ".env.staging")
+        assertThat(names(npm(packageDir = dir, packageJson = packageJson, script = "dev", arguments = "-- --mode production")))
+            .containsExactly(".env", ".env.local", ".env.production")
+
+        // next start: production, whose references read prod (the file name names it), so the production guard asks
+        val start = npm(packageDir = dir, packageJson = packageJson, script = "start")
+        assertThat(names(start)).containsExactly(".env", ".env.production", ".env.local")
+        val (_, startResolved) = resolved(start)
+        assertThat(startResolved.environment).containsEntry("PROD", "prod-pass").containsEntry("BASE", "dev-key")
+        assertThat(startResolved.environments).contains("prod")
+
+        // NODE_ENV=test: Next.js skips .env.local
+        assertThat(names(npm(packageDir = dir, packageJson = packageJson, script = "test"))).containsExactly(".env", ".env.test")
+        // Nuxt's --dotenv
+        assertThat(names(npm(packageDir = dir, packageJson = packageJson, script = "nuxt"))).containsExactly(".env.custom")
+        // Not recognised: .env and .env.local, as before
+        assertThat(names(npm(packageDir = dir, packageJson = packageJson, script = "other"))).containsExactly(".env", ".env.local")
+
+        // Node.js configurations: the file and its arguments
+        val type = ConfigurationTypeUtil.findConfigurationType("NodeJSConfigurationType")!!
+        val template = type.configurationFactories.first().createTemplateConfiguration(project)
+        val node = RunManager.getInstance(project).createConfiguration(template, template.factory!!).configuration as com.jetbrains.nodejs.run.NodeJsRunConfiguration
+        node.workingDirectory = dir.toString()
+        node.inputPath = "node_modules/vite/bin/vite.js"
+        node.applicationParameters = "build"
+        assertThat(EnvFileReferences.dotenvFiles(node).map { it.fileName.toString() }).containsExactly(".env", ".env.local", ".env.production")
+        node.inputPath = "server.js"
+        node.applicationParameters = ""
+        node.nodeOptions = "-r dotenv-flow/config"
+        node.envs = mapOf("NODE_ENV" to "test")
+        assertThat(EnvFileReferences.dotenvFiles(node).map { it.fileName.toString() }).containsExactly(".env", ".env.test")
+
+        // Layering on: the layered files, whatever the tool
+        app.layeredEnvFiles = true
+        assertThat(EnvFileReferences.dotenvFiles(start, "dev").map { it.fileName.toString() })
+            .containsExactly(".env", ".env.local", ".env.development")
     }
 
     fun `test the inspection reports decorator problems in files that use decorators`() {

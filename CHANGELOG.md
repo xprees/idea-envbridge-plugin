@@ -38,6 +38,13 @@
   the same rule (with the table). `.env`, `.env.local`, `.env.schema`, `.env.defaults`, templates
   (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`) and names no environment claims keep following the selected
   environment
+- **The `.env` files your framework loads.** With *Layered .env files* off, Node.js and npm launches now resolve references in
+  exactly the files the tool loads by itself, read from the npm script in `package.json` (and scripts it runs) or the Node.js
+  file and its arguments: Vite's `.env.[mode]` / `.env.[mode].local` (`--mode`, else development for `vite` / `vite dev`,
+  production for `vite build` / `vite preview`), Next.js by its command (`next dev`, `next build` / `next start`, `NODE_ENV=test`
+  without `.env.local`), Nuxt's `--dotenv <file>` (else only `.env`), Create React App (`react-scripts start` / `build` /
+  `test`) and dotenv-flow (`NODE_ENV`). As before only references are passed; other commands keep `.env` and `.env.local`.
+  Together with the file name mapping, `next start` resolves the references in `.env.production` against `prod`
 
 - **AWS: read an older version of a secret.** `aws-sm://myapp/dev#DB_PASSWORD?versionStage=AWSPREVIOUS` reads the version with
   that staging label, `?versionId=<id>` one version by its ID (not both at once). The default stays `AWSCURRENT`. Such references
