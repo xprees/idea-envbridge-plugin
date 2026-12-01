@@ -76,9 +76,10 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      # Build plugin
+      # Build plugin, and resolve the test dependencies too: this job is the only one that saves the Gradle cache, and the Test,
+      # Integration tests and Verify jobs read it instead of asking Maven Central again (which rate-limits shared runners)
       - name: Build plugin
-        run: ./gradlew buildPlugin
+        run: ./gradlew buildPlugin resolveTestDependencies
 
       # Store an already-built plugin as an artifact for downloading
       - name: Upload artifact
