@@ -93,45 +93,11 @@ class DotEnvBindToSecretIntention : IntentionAction {
     override fun invoke(project: Project, editor: Editor?, file: PsiFile?) {
         val line = lineAtCaret(editor, file) ?: return
         val snapshot = EditorReferences.snapshot(file!!) ?: return
-        val provider = SecretProvider.byId(snapshot.providerId) ?: return
-        val binding = SecretBindingService.getInstance(project).bindingOrNull(provider) ?: return
-        val projectId = binding.projectId ?: return
 
         // Every folder of the bound environment (root and subfolders), plus what the bound folder sees through imports
-        object : Task.Backgroundable(project, SecretsBundle.message("dotenv.bind.loading"), true) {
-            private var choices: List<DotEnvLines.KeyChoice> = emptyList()
-
-            override fun run(indicator: ProgressIndicator) {
-                val everywhere = SecretsService.getInstance()
-                    .secrets(binding.connection, SecretScope(projectId, snapshot.boundEnvironment, "/", recursive = true))
-                    .filter { it.origin != SecretOrigin.IMPORTED }
-                    .map { DotEnvLines.KeyChoice(it.key, it.path, it.comment) }
-                // The root as a bare reference reads it (imports included)
-                val root = snapshot.boundKeys.values.map { DotEnvLines.KeyChoice(it.key, "/", it.comment) }
-                choices = DotEnvLines.rankChoices(line.name, "/", (root + everywhere).distinctBy { it.key to it.path })
-            }
-
-            override fun onSuccess() {
-                if (choices.isEmpty()) return
-                JBPopupFactory.getInstance().createPopupChooserBuilder(choices)
-                    .setTitle(SecretsBundle.message("dotenv.bind.choose.title", line.name, snapshot.boundEnvironment, SecretsBundle.message("dotenv.bind.all.folders")))
-                    .setRenderer(textListCellRenderer { choice ->
-                        val comment = choice?.comment?.lines()?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { "  —  $it" }.orEmpty()
-                        choice?.let { "${it.key}    ${it.path}$comment" }
-                    })
-                    .setNamerForFiltering { "${it.key} ${it.path}" }
-                    .setItemChosenCallback { choice ->
-                        val reference = snapshot.reference(choice.key, choice.path)
-                        if (!isPlaintext(project, line)) rebind(project, editor!!, line.name, reference, keepValue = true) else chooseValueHandling(project, editor!!, line, reference)
-                    }
-                    .createPopup()
-                    .showInBestPositionFor(editor!!)
-            }
-
-            override fun onThrowable(error: Throwable) {
-                SecretsNotifications.error(project, SecretsBundle.message("dotenv.bind.failed"), error.message.orEmpty())
-            }
-        }.queue()
+        SecretKeyPicker.choose(project, line.name, show = { it.showInBestPositionFor(editor!!) }, snapshot = snapshot) { reference ->
+            if (!isPlaintext(project, line)) rebind(project, editor!!, line.name, reference, keepValue = true) else chooseValueHandling(project, editor!!, line, reference)
+        }
     }
 
     private fun chooseValueHandling(project: Project, editor: Editor, line: DotEnvLines.Line, reference: String) {
