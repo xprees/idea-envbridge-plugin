@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Pick secrets for database data sources.** The user and password fields of the *EnvBridge secrets* authentication have a
+  "…" button that opens the same chooser as *Bind to Secret…* (every folder of the bound environment, matching names first,
+  never values) and fills in the reference. The fields' example text follows the bound provider.
 - **Move a `.env` file to the secret manager.** *Move File to Secret Manager…* (editor and project view context menu of a `.env`
   file, not of templates such as `.env.example`) sends every plaintext value to the bound project: to the environment the file
   name names (`.env.production` → `prod`; dev↔development, prod↔production, stage↔staging, test↔testing) or else the selected one,

@@ -127,6 +127,19 @@ class M4PlatformTest : BasePlatformTestCase() {
         assertNotNull(point)
     }
 
+    fun `test data source fields have a key picker button`() {
+        val widget = cz.xprees.secrets.database.InfisicalAuthWidget(project)
+        for (field in listOf(widget.user, widget.password)) {
+            assertThat(field.button.isEnabled).isTrue()
+            assertThat(field.button.toolTipText).isEqualTo(SecretsBundle.message("database.auth.pick"))
+        }
+        // The example reference is written the way the bound provider writes it (Infisical's form here, or without a binding)
+        assertThat((widget.user.textField as com.intellij.ui.components.JBTextField).emptyText.text).isEqualTo("infisical://DB_USER")
+        // Without a project (Database settings opened outside one) the buttons are off
+        val noProject = cz.xprees.secrets.database.InfisicalAuthWidget(null)
+        assertThat(noProject.user.button.isEnabled).isFalse()
+    }
+
     private inline fun <reified T> proxy(crossinline handler: (java.lang.reflect.Method, Array<Any?>?) -> Any?): T =
         Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
             when (method.name) {

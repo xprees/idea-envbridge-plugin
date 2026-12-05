@@ -8,7 +8,10 @@ import com.intellij.database.dataSource.DatabaseConnectionPoint
 import com.intellij.database.dataSource.url.template.MutableParametersHolder
 import com.intellij.database.dataSource.url.template.ParametersHolder
 import com.intellij.ui.DocumentAdapter
+import com.intellij.openapi.ui.TextFieldWithBrowseButton
 import com.intellij.ui.components.JBTextField
+import cz.xprees.secrets.core.resolve.SecretBindingService
+import cz.xprees.secrets.editor.SecretKeyPicker
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
 import javax.swing.JComponent
@@ -63,7 +66,7 @@ class InfisicalDatabaseAuthProvider : DatabaseAuthProvider {
      */
     @Suppress("OVERRIDE_DEPRECATION")
     override fun createWidget(project: Project?, credentials: DatabaseCredentials, config: DatabaseConnectionConfig): DatabaseAuthProvider.AuthWidget =
-        InfisicalAuthWidget()
+        InfisicalAuthWidget(project)
 
     companion object {
         const val ID = "cz.xprees.secrets.infisical"
@@ -72,22 +75,45 @@ class InfisicalDatabaseAuthProvider : DatabaseAuthProvider {
     }
 }
 
-/** The "Infisical" authentication fields of a data source: references, not values. */
-private class InfisicalAuthWidget : DatabaseAuthProvider.AuthWidget {
-    private val user = JBTextField().apply { emptyText.text = "infisical://DB_USER" }
-    private val password = JBTextField().apply { emptyText.text = "infisical://DB_PASSWORD" }
+/**
+ * The "EnvBridge secrets" authentication fields of a data source: references, not values. The "…" button of each field picks a
+ * secret of the bound environment (as *Bind to Secret…* does in `.env` files) and writes its reference.
+ */
+internal class InfisicalAuthWidget(private val project: Project?) : DatabaseAuthProvider.AuthWidget {
+    internal val user = referenceField("DB_USER", "USER")
+    internal val password = referenceField("DB_PASSWORD", "PASSWORD")
     private val component = panel {
         row(SecretsBundle.message("database.auth.user")) { cell(user).align(AlignX.FILL).resizableColumn() }
         row(SecretsBundle.message("database.auth.password")) { cell(password).align(AlignX.FILL).resizableColumn() }
         row { comment(SecretsBundle.message("database.auth.comment")) }
     }
 
+    /** A text field for a reference, with a "…" button that picks one; [example] is the key shown as empty text. */
+    private fun referenceField(example: String, wanted: String): TextFieldWithBrowseButton {
+        val field = JBTextField().apply { emptyText.text = exampleReference(example) }
+        return TextFieldWithBrowseButton(field).apply {
+            button.toolTipText = SecretsBundle.message("database.auth.pick")
+            setButtonEnabled(project != null)
+            addActionListener {
+                val project = project ?: return@addActionListener
+                // The key already written in the field ranks first, else names like USER / PASSWORD
+                val current = field.text.trim().substringAfterLast('#').substringAfterLast('/').substringAfterLast(':').ifBlank { wanted }
+                SecretKeyPicker.choose(project, current, show = { it.showUnderneathOf(this) }) { reference -> field.text = reference }
+            }
+        }
+    }
+
+    /** [key] as the bound provider writes a reference to it (`vault://#DB_USER`, `aws-sm://#DB_USER`, …), Infisical's form without a binding. */
+    private fun exampleReference(key: String): String =
+        project?.let { runCatching { SecretBindingService.getInstance(it).boundReference(key, readProjectFile = false) }.getOrNull() }
+            ?: "infisical://$key"
+
     override fun onChanged(runnable: Runnable) {
         val listener = object : DocumentAdapter() {
             override fun textChanged(e: DocumentEvent) = runnable.run()
         }
-        user.document.addDocumentListener(listener)
-        password.document.addDocumentListener(listener)
+        user.textField.document.addDocumentListener(listener)
+        password.textField.document.addDocumentListener(listener)
     }
 
     override fun save(config: DatabaseConnectionConfig, copyCredentials: Boolean) {
@@ -108,7 +134,7 @@ private class InfisicalAuthWidget : DatabaseAuthProvider.AuthWidget {
 
     override fun getComponent(): JComponent = component
 
-    override fun getPreferredFocusedComponent(): JComponent = user
+    override fun getPreferredFocusedComponent(): JComponent = user.textField
 
     override fun forceSave() = Unit
 
