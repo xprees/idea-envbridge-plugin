@@ -146,6 +146,20 @@ class SecretsService {
         }
     }
 
+    /**
+     * Runs a provider-specific write ([block] gets [connection]'s client) after the same checks as every other write (*Read-only*,
+     * a provider that can't write, a pinned version), and forgets the connection's cached values afterwards (also after a
+     * failure: a batch can be half done). For writes the generic methods can't express, such as *Sync to Cloudflare…*. Off the EDT.
+     */
+    fun <T> write(connection: SecretConnection, scope: SecretScope, block: (SecretsClient) -> T): T {
+        checkWritesAllowed(connection, scope)
+        try {
+            return block(client(connection))
+        } finally {
+            invalidate(connection.id)
+        }
+    }
+
     /** Whether writing to secret managers is allowed (not turned off with *Read-only* in the settings). */
     val writesAllowed: Boolean get() = !SecretsAppSettings.getInstance().state.readOnly
 

@@ -3,6 +3,10 @@ package cz.xprees.secrets.ui.toolwindow
 import cz.xprees.secrets.ui.secrets.DeleteSecretsDialog
 
 import cz.xprees.secrets.ui.secrets.MoveSecretsDialog
+import cz.xprees.secrets.ui.secrets.SyncToCloudflareDialog
+import cz.xprees.secrets.cloudflare.CloudflareProvider
+import cz.xprees.secrets.cloudflare.CloudflareSync
+import cz.xprees.secrets.cloudflare.ProviderSyncSource
 
 import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.actionSystem.IdeActions
@@ -172,7 +176,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         }
         val popupActions = DefaultActionGroup(
             newSecret, editSecret, reveal, copyGroup, Separator.create(),
-            cut, copy, paste, moveAction, deleteAction, Separator.create(),
+            cut, copy, paste, moveAction, deleteAction, SyncToCloudflareAction(), Separator.create(),
             newEnvironment, RotateNowAction(), OverrideAction(), ActionManager.getInstance().getAction("cz.xprees.secrets.AddSecretsToRunConfiguration"),
             OpenDashboardAction(), Separator.create(), SignInOutAction(), refresh,
         )
@@ -711,10 +715,60 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
 
         override fun actionPerformed(e: AnActionEvent) {
             val destination = destinationOf(selectedNode()) ?: return
+            // Into Cloudflare from another provider: the sync dialog copies them (nothing is removed from where they are)
+            val pasted = cutSecrets.ifEmpty { copiedSecrets }
+            val target = cloudflareTarget(selectedNode())
+            if (target != null && pasted.isNotEmpty() && pasted.first().connection.id != target.connection.id) {
+                val first = pasted.first()
+                SyncToCloudflareDialog(project, ProviderSyncSource(first.connection, sourceOf(first), pasted.map { it.entry.key }.toSet()), target) {
+                    reloadFolder(it.connection.id, it.scope)
+                }.show()
+                return
+            }
             when {
                 cutSecrets.isNotEmpty() -> confirmMove(cutSecrets, destination)
                 copiedSecrets.isNotEmpty() -> confirmMove(copiedSecrets, destination, copy = true)
             }
+        }
+    }
+
+    /** The Cloudflare store or Worker [node] is in (or is), or null. */
+    private fun cloudflareTarget(node: SecretsNode?): CloudflareSync.Target? {
+        node ?: return null
+        val connection = node.connection?.takeIf { it.providerId == CloudflareProvider.ID } ?: return null
+        val path = TreePath(node.path)
+        val environment = TreeUtil.findObjectInPath(path, EnvironmentNode::class.java) ?: return null
+        return CloudflareSync.target(connection, environment.project.id, environment.environment)
+    }
+
+    /**
+     * *Sync to Cloudflare…* from the selected environment, folder or secrets of a provider that reads values (see
+     * [SyncToCloudflareDialog]). Needs a Cloudflare connection and *Read-only* off.
+     */
+    private inner class SyncToCloudflareAction : PanelAction(SecretsBundle.message("cloudflare.sync.action"), SecretsIcons.CLOUDFLARE) {
+        private fun source(): CloudflareSync.SyncSource? {
+            val nodes = selectedNodes()
+            val single = nodes.singleOrNull()
+            val readable = { node: SecretsNode -> node.connection?.let { SecretProvider.byId(it.providerId)?.readsValues } == true }
+            return when {
+                single is EnvironmentNode && readable(single) -> ProviderSyncSource(single.connection, single.scope)
+                single is FolderNode && readable(single) -> ProviderSyncSource(single.connection, single.scope)
+                else -> movable(nodes)?.let { secrets ->
+                    val first = secrets.first()
+                    ProviderSyncSource(first.connection, sourceOf(first), secrets.map { it.entry.key }.toSet())
+                }
+            }
+        }
+
+        override fun update(e: AnActionEvent) {
+            val hasCloudflare = SecretsAppSettings.getInstance().connections.any { it.providerId == CloudflareProvider.ID }
+            e.presentation.isVisible = hasCloudflare
+            e.presentation.isEnabled = hasCloudflare && source() != null && SecretsService.getInstance().writesAllowed
+        }
+
+        override fun actionPerformed(e: AnActionEvent) {
+            val source = source() ?: return
+            SyncToCloudflareDialog(project, source) { reloadFolder(it.connection.id, it.scope) }.show()
         }
     }
 

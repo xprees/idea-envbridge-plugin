@@ -70,11 +70,17 @@ class MockCloudflare : AutoCloseable {
     @Volatile
     var echoValueInNextError = false
 
+    /** Names Cloudflare refuses to write (HTTP 400), alone or in a batch: for partial failures. */
+    val refusedNames: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** Answer with `success: false` and HTTP 200 on the next request. */
     @Volatile
     var failNextWithSuccessFalse = false
 
     private val ids = AtomicInteger(100)
+
+    /** How many `secrets-bulk` requests were applied (each one new version of a Worker). */
+    val bulkVersions = AtomicInteger()
 
     private val server: HttpServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 8).apply {
         createContext("/") { exchange -> exchange.use { handle(it) } }
@@ -152,16 +158,20 @@ class MockCloudflare : AutoCloseable {
             when (method) {
                 "GET" -> return paged(exchange, secrets.map { json(it, rest[1]) }, query)
                 "POST" -> {
-                    val created = JsonParser.parseString(body).asJsonArray.map { e ->
-                        val o = e.asJsonObject
+                    // All or nothing, checked before anything is created
+                    val items = JsonParser.parseString(body).asJsonArray.map { it.asJsonObject }
+                    for (o in items) {
                         val name = o.get("name").asString
                         val value = o.get("value").asString
                         if (echoValueInNextError) {
                             echoValueInNextError = false
                             return error(exchange, 400, 1002, "invalid secret value '$value' for $name")
                         }
+                        if (name in refusedNames) return error(exchange, 400, 1005, "secret name $name is not allowed")
                         if (secrets.any { it.name == name }) return error(exchange, 409, 1003, "secret_name_already_exists")
-                        Secret(nextId(), name, value, o.get("comment")?.asString.orEmpty(), o.get("scopes")?.takeIf { it.isJsonArray }?.asJsonArray?.map { it.asString })
+                    }
+                    val created = items.map { o ->
+                        Secret(nextId(), o.get("name").asString, o.get("value").asString, o.get("comment")?.asString.orEmpty(), o.get("scopes")?.takeIf { it.isJsonArray }?.asJsonArray?.map { it.asString })
                             .also(secrets::add)
                     }
                     return ok(exchange, JsonArray().apply { created.forEach { add(json(it, rest[1])) } })
@@ -181,6 +191,7 @@ class MockCloudflare : AutoCloseable {
             "GET" -> return ok(exchange, json(secret, rest[1]))
             "PATCH" -> {
                 val o = JsonParser.parseString(body).asJsonObject
+                if (secret.name in refusedNames) return error(exchange, 400, 1005, "secret ${secret.name} can't be changed")
                 o.get("value")?.let {
                     if (echoValueInNextError) {
                         echoValueInNextError = false
@@ -193,6 +204,7 @@ class MockCloudflare : AutoCloseable {
                 return ok(exchange, json(secret, rest[1]))
             }
             "DELETE" -> {
+                if (secret.name in refusedNames) return error(exchange, 400, 1005, "secret ${secret.name} can't be deleted")
                 secrets.remove(secret)
                 return ok(exchange, JsonNull.INSTANCE)
             }
@@ -221,12 +233,30 @@ class MockCloudflare : AutoCloseable {
                         echoValueInNextError = false
                         return error(exchange, 400, 10021, "binding $name has invalid text $value")
                     }
+                    if (name in refusedNames) return error(exchange, 400, 10021, "binding name $name is not allowed")
                     secrets[name] = o.get("type").asString to value
                     return ok(exchange, JsonObject().apply { addProperty("name", name); addProperty("type", "secret_text") })
                 }
             }
         }
+        if (rest.size == 2 && rest[1] == "secrets-bulk" && method == "PATCH") {
+            // A JSON merge patch, applied all at once (one new version of the Worker)
+            val patch = JsonParser.parseString(body).asJsonObject.getAsJsonObject("secrets")
+            for ((name, v) in patch.entrySet()) {
+                if (echoValueInNextError && !v.isJsonNull) {
+                    echoValueInNextError = false
+                    return error(exchange, 400, 10021, "binding $name has invalid text ${v.asJsonObject.get("text").asString}")
+                }
+                if (name in refusedNames) return error(exchange, 400, 10021, "binding name $name is not allowed")
+            }
+            bulkVersions.incrementAndGet()
+            for ((name, v) in patch.entrySet()) {
+                if (v.isJsonNull) secrets.remove(name) else secrets[name] = v.asJsonObject.get("type").asString to v.asJsonObject.get("text").asString
+            }
+            return ok(exchange, JsonObject().apply { secrets.forEach { (name, t) -> add(name, JsonObject().apply { addProperty("name", name); addProperty("type", t.first) }) } })
+        }
         if (rest.size == 3 && rest[1] == "secrets" && method == "DELETE") {
+            if (rest[2] in refusedNames) return error(exchange, 400, 10056, "secret ${rest[2]} can't be deleted")
             secrets.remove(rest[2]) ?: return error(exchange, 404, 10056, "secret not found")
             return ok(exchange, JsonNull.INSTANCE)
         }

@@ -2373,12 +2373,10 @@ from**, never read from.
 
 1. **Provider and tool window** (this PR, done): an API-token connection; accounts, stores, Workers and secret names in the
    tool window; New / Edit (set a value) / Delete, scopes and comments of store secrets; resolution skips Cloudflare.
-2. **Sync to Cloudflare…**: push secrets from any provider (or a `.env` file) into a Secrets Store or a Worker's secrets, with a
-   diff dialog first (names only, since Cloudflare's side has no values: *new*, *exists (will be replaced)*, *only in Cloudflare
-   (keep / delete)*). Values are read fresh from the source and go only into request bodies (store: one `POST` with the list,
-   `PATCH` per existing secret; Workers: one `PATCH …/secrets-bulk`, so the Worker gets one new version, not one per secret).
-   This is also where moving and copying *into* Cloudflare from another provider lands: the tree's move machinery only moves
-   within one connection, and a cross-provider copy needs this dialog anyway.
+2. **Sync to Cloudflare…** (done, see "Sync to Cloudflare" below): push secrets from any value-reading provider (or a `.env`
+   file) into a Secrets Store or a Worker's secrets, with a diff dialog by name (*add*, *overwrite* unticked, *only in Cloudflare*
+   unticked and confirmed before deleting). Values are read fresh from the source and go only into request bodies. This is also
+   where copying *into* Cloudflare from another provider lands (*Paste* onto a Cloudflare store or Worker opens the dialog).
 3. **Wrangler editor support**: in `wrangler.toml` / `wrangler.json(c)`, completion of `secret_name` (and `store_id`) in
    `secrets_store_secrets` bindings and of names in the `secrets` property from the bound account's listings; an inspection for a
    binding whose secret doesn't exist in the store (or a declared Worker secret that isn't set), with quick-fixes *Create Secret…*
@@ -2416,7 +2414,8 @@ from**, never read from.
   Secret Manager…* and *Move File to Secret Manager…* never target Cloudflare (those would replace local values with references
   that can't be read back).
 - **No moves or copies out.** The tool window disables Cut / Copy on write-only secrets; `CloudflareClient.moveSecrets` /
-  `copySecrets` refuse with CONFIGURATION anyway (there is no value to move). Moves *into* Cloudflare are PR 2.
+  `copySecrets` refuse with CONFIGURATION anyway (there is no value to move). Copies *into* Cloudflare go through *Sync to
+  Cloudflare…* (below).
 - **Edit sets a value.** *Edit Secret…* is enabled for hidden values of a write-only provider; the dialog says the value is never
   shown and that an empty field keeps it (store secrets: the comment and scopes change alone; Workers secrets: a value is
   required, they have no comment).
@@ -2458,7 +2457,7 @@ from the build environment.
 | Worker secrets | `GET /accounts/{a}/workers/scripts/{name}/secrets` → `result[] {name, type: secret_text|secret_key}` |
 | Put a Worker secret | `PUT …/scripts/{name}/secrets` `{name, text, type: "secret_text"}` (deploys a new version of the Worker) |
 | Delete a Worker secret | `DELETE …/scripts/{name}/secrets/{secret}` (`?url_encoded=true` when the name had to be percent-encoded) |
-| Bulk (PR 2) | `PATCH …/scripts/{name}/secrets-bulk` `{secrets: {NAME: {type, name, text} | null}}`, up to 100 operations |
+| Bulk Worker secrets (sync) | `PATCH …/scripts/{name}/secrets-bulk` `{secrets: {NAME: {name, text, type: "secret_text"} | null}}`: a JSON merge patch (null deletes, absent stays), one new Worker version; sent in chunks of 100 (a limit the SDK doesn't state; kept as a safe size) |
 
 **Pagination**: `page` / `per_page` (50); pages are read until one is empty or shorter than `result_info.per_page`, or
 `result_info.total_pages` is reached, at most 40 pages. **Errors**: 401 → AUTH_REQUIRED, 403 → FORBIDDEN (with the permissions
@@ -2495,6 +2494,46 @@ says.
   secret unusable.
 - **Delete…**: by ID (store) or name (Workers). Moves and copies: refused (above).
 
+### Sync to Cloudflare (PR 2)
+
+*Sync to Cloudflare…* pushes values from a readable source into one store or Worker. Code: `CloudflareSync` (diff, mapping,
+`run`), `CloudflareSyncWriter` (the requests), `CloudflareSyncSources` (`ProviderSyncSource`, `DotEnvSyncSource`),
+`SyncToCloudflareDialog`, `SyncDotEnvToCloudflareAction` and the tool window's *Sync to Cloudflare…* / *Paste*.
+
+- **Sources** (`CloudflareSync.SyncSource`: `keys()` when the dialog opens, `values(keys)` only when the sync runs):
+  - an environment or folder of a provider with `readsValues` (tool window, on the environment or folder node), or **selected
+    secrets** (the same, limited to their keys; then nothing only in Cloudflare is offered for deleting). Keys come from the
+    (cached) listing; values from a fresh listing at sync time. Hidden values (`valueHidden`) can't be synced and say so.
+  - a **`.env` file** (editor / project view; not templates or defaults files, as *Move File to Secret Manager…*): parsed like a
+    launch (`DotEnv.parse` with binding comments), plain values as they are, single references resolved through
+    `LaunchSecretResolver` at sync time, with the environment the file's name stands for (`.env.production` → `prod`, as
+    `EnvFileReferences` does). Scope imports, unparsable references, write-only references and empty values are rows that can't
+    be synced. The document text is read again at sync time, so an edit after the comparison counts.
+- **Target**: connection → account → store or Worker (the account's environments). The target's label is `store:<name>` or
+  `worker:<script>`; the prod guard checks both the slug and the label.
+- **Diff by name** (`CloudflareSync.diff`): names mapped first (`NameMapping`: strip a prefix when the key is longer than it,
+  case keep / UPPER / lower, then add a prefix), compared exactly. *Add* (ticked), *Overwrite* (unticked; the value in Cloudflare
+  is unknown), *Only in Cloudflare* (unticked; only for complete sources). Rows that can't be synced, never ticked, say why: the
+  source can't give the value, the name is empty or has whitespace, several keys map to one name, or the target is a Worker's
+  `secret_key` binding (Wrangler's). The dialog keeps the user's ticks while the mapping changes. No value is ever in the dialog.
+- **Run** (`CloudflareSync.run`, the dialog asks the confirmations on the EDT first): *Read-only* refuses before anything is
+  read or sent; ticked deletions need a second confirmation; a production target needs the prod guard's. Then the values are read
+  (once, kept in a local variable for this call only) and written through `SecretsService.write` (the same *Read-only* /
+  pinned-version checks as every write, and the cache is forgotten afterwards). The writer re-lists the target first: an *add*
+  whose name exists by now is not overwritten, an *overwrite* whose secret is gone fails ("compare again"), a deletion of a gone
+  secret counts as done.
+  - **Store**: new secrets in `POST …/secrets` batches of 50 with the dialog's comment and scopes (default `workers`; none ticked:
+    inherit the store's). A refused batch is retried one secret at a time for the names still missing (one bad name doesn't fail
+    the rest); a batch that failed on the network is reported as "may or may not have been created", not retried. Overwrites
+    are a value-only `PATCH` each (comment and scopes stay); deletions by ID. The store's bulk delete (`DELETE …/secrets`) is
+    never used.
+  - **Worker**: all changes in one `secrets-bulk` merge patch per 100 operations, so the Worker gets one new version; a refused
+    bulk request falls back to `PUT` / `DELETE` per secret to tell which one Cloudflare refuses (network failures are reported,
+    not retried).
+- **Report**: one outcome per row; the notification gives counts and `NAME: reason` for failures. Reasons are Cloudflare's
+  messages (or the plugin's) with every value of the sync masked out; values never reach logs, notifications, exceptions, URLs,
+  settings or undo (nothing is written to the editor).
+
 ### Dashboard
 
 `https://dash.cloudflare.com/<account>/secrets-store` for a store, `…/<account>/workers/services/view/<script>/production/settings`
@@ -2511,6 +2550,13 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
   scopes, comment-only edit, value, scopes back to inherited, rename, delete), Workers writes (put, rename, empty value and comment
   refused, `secret_key` refused), *Read-only* with no request sent, move / copy refused, launches leaving references out without
   any request, never the bound provider, the prod guard, dashboard links.
+- `CloudflareSyncTest` (plain JUnit): name mapping, the diff (add / overwrite / only in Cloudflare, problems never ticked),
+  store batches with scopes and value-only overwrites, a refused batch retried one by one, the target re-checked at write time,
+  echoed values masked, one Worker bulk request (one version), the per-secret fallback.
+- `CloudflareSyncPlatformTest`: adds by default and overwrites only when ticked, deletions only when ticked and confirmed, a
+  Worker's mapped names in one version, a partial failure reported per row without values, *Read-only* refusing before any read
+  or request, the production confirmation, an Infisical environment (and a selection) as the source, a `.env.production` file
+  (plain values, a reference read from `prod`, rows that can't be synced, an edit after the comparison).
 - `CloudflareIntegrationTest` (opt-in, `OptionalAccountTests`): with `ENVBRIDGE_IT_CF_API_TOKEN` and `ENVBRIDGE_IT_CF_ACCOUNT_ID`
   (optionally `ENVBRIDGE_IT_CF_WORKER`, a throwaway Worker) it signs in, lists, creates, changes and deletes a store secret (and a
   Worker secret) on a real account; it skips otherwise.
@@ -2521,6 +2567,9 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
 - Whether `GET /accounts` lists the account of an account-owned token (if refused, the *Account ID* option is used as is).
 - Secrets Store is in beta (one store per account, 100 secrets); the client doesn't assume either limit.
 - Workers for Platforms (dispatch namespaces) and Pages secrets aren't covered.
+- `secrets-bulk` (shape from the SDK) and the store's list `POST` haven't been tried on a live account; whether a refused list
+  `POST` creates none of its secrets is assumed (the retry re-lists first, so a partly applied batch is reported, not duplicated).
+- Sync compares names only; it can't tell whether an existing value is already the same.
 - The tool window hides Cloudflare like any other connection while *Only use the bound project* is on (use *Show All*).
 
 ## Threat model (summary)
