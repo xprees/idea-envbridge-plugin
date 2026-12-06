@@ -10,6 +10,7 @@ import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.resolve.EnvResolution
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 import cz.xprees.secrets.core.resolve.LocalOverrides
+import cz.xprees.secrets.core.resolve.SecretsService
 import cz.xprees.secrets.core.settings.SecretsAppSettings
 import cz.xprees.secrets.core.varlock.DEFAULT_INSTANCE
 import cz.xprees.secrets.core.varlock.SecretCall
@@ -17,6 +18,7 @@ import cz.xprees.secrets.core.varlock.SecretUse
 import cz.xprees.secrets.core.varlock.VarlockEvaluator
 import cz.xprees.secrets.core.varlock.VarlockException
 import cz.xprees.secrets.core.varlock.VarlockExpr
+import cz.xprees.secrets.core.varlock.VarlockItemSearch
 import cz.xprees.secrets.core.varlock.VarlockProblem
 import cz.xprees.secrets.core.varlock.VarlockProblem.Code
 import cz.xprees.secrets.core.varlock.VarlockProvider
@@ -136,6 +138,22 @@ object VarlockLaunch {
                 SecretProvider.byScheme(mapped.reference.scheme)?.referenceForLiteralName(fetcher.connection(mapped.reference), mapped.reference) ?: mapped.reference
             } catch (e: IllegalArgumentException) {
                 throw invalid(e)
+            }
+            // bwp(): the item bw's search finds anywhere in the vault, read as the plugin reads it (field=totp: the stored seed)
+            mapped.itemSearch?.let { search ->
+                val source = SecretsService.getInstance().client(fetcher.connection(reference)) as? VarlockItemSearch
+                    ?: throw invalid(IllegalArgumentException("its connection can't search items"))
+                val value = try {
+                    source.varlockItemField(search.query, search.field, fetcher.fresh)
+                } catch (e: SecretProviderException) {
+                    // Several matches, or no such field: names items and fields, never a value
+                    if (e.kind != SecretProviderException.Kind.CONFIGURATION) throw e
+                    throw invalid(IllegalArgumentException(e.message))
+                } ?: throw VarlockException(
+                    VarlockProblem(Code.MISSING_SECRET, call.itemKey, listOf("${call.function}()", SecretsBundle.message("varlock.bitwarden.no.item", search.query))),
+                )
+                functions[reference] = call.function
+                return VarlockValue(value, setOf(SecretUse(reference, fetcher.scope(reference), value)))
             }
             if (mapped.whole) {
                 val entries = fetcher.entries(reference).filter { !it.valueHidden }

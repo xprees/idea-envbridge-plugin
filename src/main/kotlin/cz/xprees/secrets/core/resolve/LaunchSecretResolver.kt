@@ -88,7 +88,7 @@ class LaunchSecretResolver(private val project: Project) {
     fun fetcher(environment: String?, fresh: Boolean = true): Fetcher = Fetcher(environment, fresh)
 
     /** See [fetcher]. Blocking network I/O: never on the EDT. Values are returned as [SecretEntry]s (masked `toString`). */
-    inner class Fetcher internal constructor(private val environment: String?, private val fresh: Boolean) {
+    inner class Fetcher internal constructor(private val environment: String?, val fresh: Boolean) {
         private val bindings = SecretBindingService.getInstance(project)
         private val fetched = HashMap<Pair<String, SecretScope>, List<cz.xprees.secrets.core.model.SecretEntry>>()
 

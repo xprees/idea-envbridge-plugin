@@ -202,7 +202,7 @@ class VarlockEditorPlatformTest : BasePlatformTestCase() {
     }
 
     fun `test a header that loads an unknown plugin silences unknown functions`() {
-        myFixture.configureByText(".env.schema", "# @plugin(@acme/varlock-bitwarden)\n# ---\nA=bwSecret(KEY)\n")
+        myFixture.configureByText(".env.schema", "# @plugin(@acme/varlock-keeper)\n# ---\nA=keeperSecret(KEY)\n")
         assertThat(problems().filter { "function" in it }).isEmpty()
     }
 
@@ -222,6 +222,23 @@ class VarlockEditorPlatformTest : BasePlatformTestCase() {
             "doppler() comes from the Doppler plugin, which no header loads: add @plugin(…) and @initDoppler(…) to the header of .env.schema",
             "awsSecret() comes from the AWS plugin, which no header loads: add @plugin(…) and @initAws(…) to the header of .env.schema",
         )
+    }
+
+    fun `test the Bitwarden plugin is known`() {
+        myFixture.configureByText(".env.schema", "# @plugin(@varlock/bitwarden-plugin)\n# @initBwp()\n# ---\nA=bwp(\"Database\", field=username)\nB=bwpx()\n")
+        val loaded = problems()
+        assertThat(loaded.joinToString("\n")).doesNotContain("Bitwarden plugin", "Unknown function bwp()")
+        assertThat(loaded).contains("Unknown function bwpx(); did you mean bwp()?")
+        myFixture.configureByText(".env.schema", "# ---\nA=bwp(\"Database\")\n")
+        assertThat(problems()).contains(
+            "bwp() comes from the Bitwarden plugin, which no header loads: add @plugin(…) and @initBwp(…) to the header of .env.schema",
+        )
+        myFixture.configureByText(".env.schema", "# @initBwp(<caret>)\n# ---\n")
+        myFixture.completeBasic()
+        assertThat(myFixture.lookupElementStrings).contains("id=", "sessionToken=", "masterPassword=", "sessionTtl=", "cacheTtl=", "appDataDir=")
+        myFixture.configureByText(".env.schema", "# @type=<caret>\nA=1\n")
+        myFixture.completeBasic()
+        assertThat(myFixture.lookupElementStrings).contains("bwSessionToken")
     }
 
     fun `test plugin init parameters and data types are completed`() {

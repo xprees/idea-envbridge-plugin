@@ -140,6 +140,57 @@ class BitwardenGrammarTest {
 
     private val tree = BitwardenTree(vault)
 
+    @Test
+    fun `varlock's bwp finds items as bw's search does, anywhere in the vault`() {
+        val search = BitwardenTree(
+            BwVault(
+                "dev@example.com", vault.folders, vault.collections, vault.organizations,
+                vault.ciphers + listOf(
+                    login("0f8fad5b-d9cb-469f-a165-70867728950e", "Café Login", folder = "f-prod", username = "alice@acme.test", uris = listOf("https://login.acme.test/path", "data:text/plain,x")),
+                    login("i-api", "API", password = "api"),
+                    login("i-api-gw", "API Gateway", password = "gw"),
+                ),
+            ),
+        )
+        fun ids(query: String) = search.search(query).map { it.id }
+        // A GUID is an ID only (not a search term); other queries search names in every folder and collection
+        assertThat(ids("0F8FAD5B-D9CB-469F-A165-70867728950E")).containsExactly("0f8fad5b-d9cb-469f-a165-70867728950e")
+        assertThat(ids("00000000-0000-0000-0000-000000000000")).isEmpty()
+        assertThat(ids("AWS")).containsExactly("i-aws")
+        assertThat(ids("Shared")).containsExactly("i-shared")
+        // Every term somewhere, ignoring case and accents: name, username, URI host name, notes, or the start of the ID
+        assertThat(ids("cafe")).containsExactly("0f8fad5b-d9cb-469f-a165-70867728950e")
+        assertThat(ids("login alice")).containsExactly("0f8fad5b-d9cb-469f-a165-70867728950e")
+        assertThat(ids("acme.test")).containsExactly("0f8fad5b-d9cb-469f-a165-70867728950e")
+        assertThat(ids("text/plain")).isEmpty()
+        assertThat(ids("0f8fad5b")).containsExactly("0f8fad5b-d9cb-469f-a165-70867728950e")
+        assertThat(ids("the notes")).containsExactly("i-db")
+        assertThat(ids("api")).containsExactlyInAnyOrder("i-api", "i-api-gw")
+        assertThat(ids("  ")).isEmpty()
+
+        // Fields as the plugin's extractBwItemField reads them
+        assertThat(search.varlockField("Database", "password")).isEqualTo("s3cret")
+        assertThat(search.varlockField("database", "username")).isEqualTo("admin")
+        assertThat(search.varlockField("Database", "totp")).isEqualTo("WQIQ25BRKZYCJVYP")
+        assertThat(search.varlockField("Database", "uri")).isEqualTo("https://db")
+        assertThat(search.varlockField("Database", "notes")).isEqualTo("the notes")
+        // Custom fields: the first of that name, ignoring case; a linked field is ""
+        assertThat(search.varlockField("Database", "api_key")).isEqualTo("k-1")
+        assertThat(search.varlockField("Database", "LINK")).isEqualTo("")
+        assertThat(search.varlockField("Database", "flag")).isEqualTo("true")
+        // A secure note has no login: "password" is not its custom field (built-in names are exact, as in the plugin)
+        assertThatThrownBy { search.varlockField("note text", "password") }.hasMessage("Item \"Note\" has no password field")
+        assertThatThrownBy { search.varlockField("GitHub", "x") }.hasMessageContaining("finds several items").hasMessageContaining("ID i-gh2")
+        assertThatThrownBy { search.varlockField("api", "password") }.hasMessageContaining("\"API\" (login, ID i-api)").hasMessageContaining("\"API Gateway\"")
+        assertThatThrownBy { search.varlockField("Database", "nope") }
+            .hasMessageContaining("has no field \"nope\"").hasMessageContaining("custom fields: API_KEY, link, password, API_KEY, flag").hasMessageNotContaining("k-1")
+        assertThat(search.varlockField("Nothing like it", "password")).isNull()
+        // An organization that hides passwords: hidden fields and the password can't be read
+        assertThatThrownBy { search.varlockField("Shared", "password") }.matches { (it as SecretProviderException).kind == SecretProviderException.Kind.FORBIDDEN }
+        assertThatThrownBy { search.varlockField("Shared", "token") }.matches { (it as SecretProviderException).kind == SecretProviderException.Kind.FORBIDDEN }
+        assertThat(search.varlockField("Shared", "plain")).isEqualTo("p")
+    }
+
     private fun keys(path: String) = tree.secrets(SecretScope("vault", "default", path)).associate { it.key to it.value.reveal() }
 
     @Test

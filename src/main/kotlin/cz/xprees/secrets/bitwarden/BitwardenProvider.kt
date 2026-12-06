@@ -23,6 +23,7 @@ import cz.xprees.secrets.core.provider.SignInInteraction
 import cz.xprees.secrets.core.provider.WriteOutcome
 import cz.xprees.secrets.core.provider.renameTarget
 import cz.xprees.secrets.core.reference.ReferenceGrammar
+import cz.xprees.secrets.core.varlock.VarlockItemSearch
 import cz.xprees.secrets.bitwarden.BitwardenTree.Companion.Target
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -233,7 +234,7 @@ object BitwardenAuthMethods {
  * [SecretsClient] for one Bitwarden connection. Reads map the synced vault ([BitwardenTree]); writes are read-modify-write of
  * one item ([BwItemEdit]): only the values a change names are re-encrypted, everything else of the item is saved as it was.
  */
-class BitwardenClient(private val connection: SecretConnection, backendOverride: BitwardenBackend? = null) : SecretsClient {
+class BitwardenClient(private val connection: SecretConnection, backendOverride: BitwardenBackend? = null) : SecretsClient, VarlockItemSearch {
     private val backend: BitwardenBackend by lazy {
         backendOverride ?: when (connection.authMethodId) {
             BitwardenAuthMethods.PASSWORD, BitwardenAuthMethods.API_KEY, BitwardenAuthMethods.SSO -> BitwardenNative(connection)
@@ -293,6 +294,9 @@ class BitwardenClient(private val connection: SecretConnection, backendOverride:
     }
 
     private fun tree(fresh: Boolean) = BitwardenTree(vault(fresh))
+
+    /** varlock's `bwp(query, field=…)`: bw's item search across the whole vault ([BitwardenTree.varlockField]). */
+    override fun varlockItemField(query: String, field: String, fresh: Boolean): String? = tree(fresh).varlockField(query, field)
 
     override fun listProjects(): List<ProviderProject> {
         val vault = vault(fresh = false)

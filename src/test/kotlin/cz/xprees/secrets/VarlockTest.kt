@@ -1,6 +1,7 @@
 package cz.xprees.secrets
 
 import cz.xprees.secrets.aws.AwsGrammar
+import cz.xprees.secrets.bitwarden.BitwardenGrammar
 import cz.xprees.secrets.core.envspec.EnvSpecParser
 import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.reference.SecretReference
@@ -33,11 +34,12 @@ class VarlockTest {
         SecretReference.grammarOverrides["op"] = OnePasswordGrammar
         SecretReference.grammarOverrides["doppler"] = DopplerGrammar
         SecretReference.grammarOverrides["aws-sm"] = AwsGrammar
+        SecretReference.grammarOverrides["bw"] = BitwardenGrammar
     }
 
     @After
     fun reset() {
-        listOf("vault", "op", "doppler", "aws-sm").forEach { SecretReference.grammarOverrides.remove(it) }
+        listOf("vault", "op", "doppler", "aws-sm", "bw").forEach { SecretReference.grammarOverrides.remove(it) }
     }
 
     private fun item(text: String) = EnvSpecParser.parse(text).items.last()
@@ -272,6 +274,41 @@ class VarlockTest {
             val args = parsed.positional.map { (it as VarlockExpr.Text).value }
             assertThat(VarlockSecrets.map(parsed.provider, key, args, emptyMap()).reference).isEqualTo(ref(text))
         }
+    }
+
+    @Test
+    fun `bwp maps to an item search with the plugin's default field, and back`() {
+        fun call(line: String, instances: Map<VarlockProvider, Set<String>> = emptyMap()) = (expr(line, instances) as VarlockExpr.Secret).call
+        fun ref(text: String) = SecretReference.parse(text, listOf("bw"))!!
+        // bwp("item") / bwp("item", field=f) / bwp(id, "item"): @varlock/bitwarden-plugin 2.0.3
+        assertThat(call("K=bwp(\"Database\")").positional).containsExactly(VarlockExpr.Text("Database"))
+        assertThat(call("K=bwp(work, \"Database\")", mapOf(VarlockProvider.BITWARDEN to setOf("work"))).instance).isEqualTo("work")
+        assertThat(call("K=bwp(\"Database\", field=totp, foo=bar)").named.keys).containsExactly("field")
+        assertThat(problem("K=bwp()").args).containsExactly("bwp()", "expects an item name or ID")
+        assertThat(problem("K=bwp(a, b, c)").args).containsExactly("bwp()", "expects at most 2 arguments")
+
+        val password = map(VarlockProvider.BITWARDEN, "Database")
+        assertThat(password.itemSearch).isEqualTo(VarlockSecrets.ItemSearch("Database", "password"))
+        assertThat(password.reference.format()).isEqualTo("bw://Database/password")
+        assertThat(password.whole).isFalse()
+        // An empty field= is the default, as in the plugin; the query is trimmed as bw trims it
+        assertThat(map(VarlockProvider.BITWARDEN, " Database ", named = mapOf("field" to "")).itemSearch).isEqualTo(VarlockSecrets.ItemSearch("Database", "password"))
+        val totp = map(VarlockProvider.BITWARDEN, "GitHub work", named = mapOf("field" to "totp"), connection = "Work")
+        assertThat(totp.itemSearch).isEqualTo(VarlockSecrets.ItemSearch("GitHub work", "totp"))
+        assertThat(totp.reference.connectionId).isEqualTo("Work")
+        assertThat(map(VarlockProvider.BITWARDEN, "Database", named = mapOf("allowMissing" to "true")).allowMissing).isFalse()
+        assertThatThrownBy { map(VarlockProvider.BITWARDEN, " ") }.hasMessage("expects an item name or ID")
+        assertThatThrownBy { map(VarlockProvider.BITWARDEN, "Work/Database") }.hasMessageContaining("name the item by its ID")
+
+        // Back: the item's name as the query; password is the default; totp is a code in EnvBridge but the seed in varlock
+        assertThat(VarlockSecrets.call(ref("bw://Work/Database/password"), "X")).isEqualTo("bwp(\"Database\")")
+        assertThat(VarlockSecrets.call(ref("bw://Database/API_KEY"), "X")).isEqualTo("bwp(\"Database\", field=\"API_KEY\")")
+        assertThat(VarlockSecrets.call(ref("bw://Database/password"), "X", instance = "work")).isEqualTo("bwp(work, \"Database\")")
+        assertThat(VarlockSecrets.call(ref("bw://Database/totp"), "X")).isNull()
+        assertThat(VarlockSecrets.call(ref("bw://Database/*"), "X")).isNull()
+        assertThat(VarlockSecrets.call(ref("bw://**"), "X")).isNull()
+        // The editor leaves bwp() out: it searches the vault, it doesn't name a place the keys index knows
+        assertThat(VarlockSecrets.find("# @initBwp()\n# ---\nPW=bwp(\"Database\")\n")).isEmpty()
     }
 
     @Test

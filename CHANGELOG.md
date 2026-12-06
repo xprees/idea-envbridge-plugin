@@ -23,6 +23,11 @@
   connection in an IDE session) offers **Upgrade security…**, which works like the web vault's *Encryption key settings*: it
   explains the effects and asks to confirm, asks for the master password, re-encrypts the same vault key with 600,000 rounds
   (checked locally before anything is sent) and signs in again. *Don't ask again for this connection* turns it off
+- **varlock `bwp()`.** In the varlock mode, `bwp("item")`, `bwp("item", field=…)` and `bwp(id, "item")` of
+  `@varlock/bitwarden-plugin` read through your Bitwarden connection, with the plugin's meaning: the item is its ID or what
+  `bw get item` finds by name, username, URI or notes anywhere in the vault (several matches stop the launch, naming them), the
+  default field is the password, and `field=totp` gives the stored seed, not a code. `@initBwp`, its credentials and
+  `@type=bwSessionToken` are known to completion, hover and the checks
 - **Bitwarden through the Bitwarden CLI.** Three sign-in methods for those who prefer the official client, *Bitwarden CLI: email +
   password* (with two-step login codes), *Bitwarden CLI: API key* and *Bitwarden CLI: SSO*, through the `bw` you installed. Each
   connection gets its own `bw` data directory under the IDE's system directory, so your own `bw` login and server setting stay
