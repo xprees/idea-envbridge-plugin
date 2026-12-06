@@ -102,6 +102,79 @@ class BitwardenTree(val vault: BwVault) {
         return pick(items, wanted, { it.name }, { describe(it) }, "items in ${listedPath(container)}")
     }
 
+    /**
+     * The items `bw get item <query>` finds, as varlock's `bwp()` reads them (bw's `GetCommand.getCipherView`): a GUID names
+     * the item with that ID (none: no item). Otherwise bw's basic search (`SearchService.searchCiphersBasic`): the query, trimmed and
+     * lowercased, is split at whitespace, and every term must occur (ignoring case and accents) in the item's name, its username,
+     * the host name of one of its URIs or its notes, or be at least 8 characters that start its ID. The whole vault is searched,
+     * every folder and collection. Unlike bw, a card's or identity's subtitle (brand and number, the person's name) and an SSH
+     * key's fingerprint are not searched (EnvBridge doesn't decrypt them), and archived items are not left out.
+     */
+    fun search(query: String): List<BwCipher> {
+        val trimmed = query.trim()
+        if (GUID.matches(trimmed)) return vault.ciphers.filter { it.id.equals(trimmed, ignoreCase = true) }
+        val terms = normalizeSearch(trimmed.lowercase()).split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (terms.isEmpty()) return emptyList()
+        return vault.ciphers.filter { item ->
+            val name = item.name.lowercase().let(::normalizeSearch)
+            val username = item.login?.username?.lowercase()?.let(::normalizeSearch)
+            val hosts = item.login?.uris.orEmpty().mapNotNull(::hostname).map { normalizeSearch(it.lowercase()) }
+            val notes = item.notes?.lowercase()?.let(::normalizeSearch)
+            terms.all { term ->
+                term in name || term.length >= 8 && item.id.lowercase().startsWith(term) ||
+                    username != null && term in username || hosts.any { term in it } || notes != null && term in notes
+            }
+        }
+    }
+
+    /**
+     * The value varlock's `bwp(query, field=…)` resolves to ([search], then the plugin's `extractBwItemField`): `password`,
+     * `username`, `notes`, `totp` (the stored seed or `otpauth://` URI, not a code) and `uri` (the first) are the login's
+     * built-in values (exactly these names); any other [field] is the first custom field of that name, ignoring case (a field
+     * without a value, such as a linked one, is ""). No item: null.
+     *
+     * @throws SecretProviderException CONFIGURATION when several items match (naming each by name and ID) or the item has no
+     *   such value (naming its custom fields, never a value); FORBIDDEN when an organization hides the value from this user
+     */
+    fun varlockField(query: String, field: String): String? {
+        val matches = search(query)
+        if (matches.size > 1) {
+            throw SecretProviderException(
+                Kind.CONFIGURATION,
+                "\"${query.trim()}\" finds several items in the Bitwarden vault (bw's search matches names, usernames, URIs and notes): " +
+                    "${matches.joinToString { describe(it) }}; name the one you mean by its ID",
+            )
+        }
+        val item = matches.singleOrNull() ?: return null
+        item.problem?.let { throw SecretProviderException(Kind.SERVER, "Item \"${item.name}\" can't be read: $it") }
+        fun none(what: String): Nothing = throw SecretProviderException(Kind.CONFIGURATION, "Item \"${item.name}\" has $what")
+        fun builtin(builtin: BwBuiltin, value: String?, what: String): String {
+            if (value == null) none(what)
+            if (hidden(item, Target.Builtin(builtin))) forbidden(item, field)
+            return value
+        }
+        return when (field) {
+            "password" -> builtin(BwBuiltin.PASSWORD, item.login?.password, "no password field")
+            "username" -> builtin(BwBuiltin.USERNAME, item.login?.username, "no username field")
+            "notes" -> builtin(BwBuiltin.NOTES, item.notes, "no notes")
+            "totp" -> builtin(BwBuiltin.TOTP, item.login?.totp, "no TOTP field")
+            "uri" -> builtin(BwBuiltin.URI, item.login?.uris?.firstOrNull(), "no URI field")
+            else -> {
+                val index = item.fields.indexOfFirst { it.name.equals(field, ignoreCase = true) }
+                if (index < 0) {
+                    val names = item.fields.map { it.name }.filter { it.isNotBlank() }
+                    none("no field \"$field\" (standard fields: password, username, notes, totp, uri; custom fields: ${names.joinToString().ifEmpty { "none" }})")
+                }
+                val custom = item.fields[index]
+                if (hidden(item, Target.Field(index, custom))) forbidden(item, field)
+                custom.value.orEmpty()
+            }
+        }
+    }
+
+    private fun forbidden(item: BwCipher, field: String): Nothing =
+        throw SecretProviderException(Kind.FORBIDDEN, "No permission to read $field of item \"${item.name}\" (its collection hides passwords)")
+
     /** Where [path] (a container) creates an item: its folder, or its collection (with the organization). Null for the root. */
     fun containerFor(path: String): Container? = if (SecretScope.normalizePath(path) == "/") null else container(path)
 
@@ -262,6 +335,19 @@ class BitwardenTree(val vault: BwVault) {
         }
 
         fun segments(path: String): List<String> = SecretScope.normalizePath(path).split('/').filter { it.isNotEmpty() }
+
+        /** bw's `Utils.isGuid`. */
+        private val GUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
+
+        /** bw's `normalizeSearchQuery`: accents removed (NFD without combining marks). */
+        private fun normalizeSearch(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "")
+
+        /** The host name of a login URI, as bw's search reads it (none for data:, about: and file: URIs); no scheme means http. */
+        private fun hostname(uri: String): String? {
+            val text = uri.trim()
+            if (text.isEmpty() || text.startsWith("data:") || text.startsWith("about:") || text.startsWith("file:")) return null
+            return runCatching { java.net.URI(if ("://" in text) text else "http://$text").host }.getOrNull()
+        }
 
         private fun usableSegment(name: String) = name.isNotBlank() && '/' !in name && name == name.trim() && name != "*" && name != "**"
 

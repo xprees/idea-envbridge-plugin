@@ -637,7 +637,7 @@ more on top (see *Editor support* below).
 `SecretsAppSettings.state.varlockCompatibility` (off) is the single switch. EnvBridge resolves varlock's function values itself
 (no Node.js, no varlock CLI, no plugin code), through the user's EnvBridge connections. Behaviour follows varlock 1.25.0 and its
 plugins (`@varlock/1password-plugin` 2.0.7, `infisical-plugin` 2.1.3, `hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2,
-`aws-secrets-plugin` 1.3.0). Function names, argument shapes, `@init…` parameters and data types were **verified against the
+`aws-secrets-plugin` 1.3.0, `bitwarden-plugin` 2.0.3). Function names, argument shapes, `@init…` parameters and data types were **verified against the
 published npm packages** (each README and the `registerResolverFunction` / `registerRootDecorator` / `registerDataType` calls in
 its `dist/plugin.cjs`, read, never run); nothing is copied. What each plugin registers:
 
@@ -648,6 +648,7 @@ its `dist/plugin.cjs`, read, never run); nothing is copied. What each plugin reg
 | hashicorp-vault 2.1.2 | `vaultSecret`, `vaultToken` | `@initHcpVault` | `vaultToken` |
 | doppler 2.0.2 | `doppler`, `dopplerBulk` | `@initDoppler` | `dopplerServiceToken` |
 | aws-secrets 1.3.0 | `awsSecret`, `awsParam` (SSM Parameter Store) | `@initAws` | `awsAccessKey`, `awsSecretKey` |
+| bitwarden 2.0.3 | `bwp` (Password Manager, through `bw`); `bitwarden` (Secrets Manager, not mapped) | `@initBwp`; `@initBitwarden` | `bwSessionToken`; `bitwardenAccessToken`, `bitwardenSecretId`, `bitwardenOrganizationId` |
 
 Verified semantics, and what EnvBridge does with them:
 
@@ -665,6 +666,8 @@ Verified semantics, and what EnvBridge does with them:
 | `awsSecret()`, `("name")`, `("name#key")`, `("name", key="k")`, `(id, "name")` | 0–2 args, 2 = static instance first; first `#` splits; `key=` wins over `#key`; `namePrefix` prepended to the name; key lookup: an exact top-level key, else a **dot-separated path into nested JSON** (`#db.host`); no key: the raw `SecretString`; ARNs accepted; no `allowMissing` | Same, now with dotted paths (`VarlockLaunch.jsonPath`) and the name read **literally under any name layout** (`SecretProvider.referenceForLiteralName`: under `{env}/{project}` the name is split by the layout, a name it can't split is refused). Without a key: a plain string as is, a JSON secret as stored (types kept) |
 | `@initAws(...)` | `region` (required), `namePrefix`, `profile`, `cacheTtl`; credentials `accessKeyId`, `secretAccessKey`, `sessionToken`, `oidcRoleArn`, `oidcSessionName`, `oidcToken` | `region` narrows to that region's connections (fails without one); `profile` prefers a connection with that profile option |
 | `awsParam(...)` | SSM `GetParameter` (with decryption), names must start with `/`, `#key` / `key=` as `awsSecret` | **Unsupported, with its own message** (see below) |
+| `bwp("item")`, `bwp("item", field=)`, `bwp(id, "item")` | 1–2 args, 2 = static instance first; `bw get item <query> --nointeraction`: a GUID is an ID (`cipherService.get`), anything else `searchCiphersBasic` over non-deleted, non-archived items (every whitespace-separated term, lowercased and without accents, in the name, the subtitle (a login's username), a URI's host name or the notes, or ≥ 8 characters starting the ID); more than one result is an error. `extractBwItemField`: `password`, `username`, `notes`, `totp` (`login.totp`, the stored seed), `uri` (first) exactly, else the first custom field matching case-insensitively (`value ?? ""`); a missing one is an error. Default field `password` (also for `field=""`) | Same search and field rules (`BitwardenTree.search` / `varlockField`), on the decrypted vault of the Bitwarden connection (native or CLI backend). Differences: cards' and identities' subtitles and SSH key fingerprints aren't searched (not decrypted), archived items aren't left out, and a value an organization hides ("hide passwords") is refused. No item: `MISSING_SECRET`; several, or no such field: `INVALID_CALL` naming items (name, type, ID) and field names, never values |
+| `@initBwp(...)` | `id`, `sessionToken`, `masterPassword`, `sessionTtl`, `cacheTtl`, `appDataDir` (bw's data directory) | No server URL: the binding's connection, or a connection named like the instance. `sessionToken`, `masterPassword` are credentials (never read; inline values warned about); the rest ignored |
 | `opLoadEnvironment`, `infisicalBulk(path=, tag=)`, `dopplerBulk()` | Return a JSON object for `@setValuesBulk(…)` | `BULK` with a message per function (see below); as an item value `UNSUPPORTED` / `BULK_ONLY` |
 
 **`awsParam()` (decision).** Refused at launch with "`awsParam()` reads AWS Systems Manager Parameter Store, which EnvBridge
@@ -684,7 +687,8 @@ a half-right version would put the wrong secret into a process. The refusal now 
 
 **Plugin data types.** `EnvSpecType.PLUGIN` holds the eight types with the plugins' flags and checks: sensitive and internal
 `opServiceAccountToken` (must start with `ops_`), `opConnectToken`, `infisicalClientSecret`, `vaultToken`, `dopplerServiceToken`;
-public `infisicalClientId`, `awsAccessKey` (20 characters `A-Z0-9`); sensitive `awsSecretKey` (40 characters). As in varlock, a
+public `infisicalClientId`, `awsAccessKey` (20 characters `A-Z0-9`); sensitive `awsSecretKey` (40 characters); sensitive and
+internal `bwSessionToken` (non-empty). As in varlock, a
 type's sensitivity ranks below `@sensitive` / `@public` and above `@defaultSensitive`, and its `internal` below `@internal`
 (`EnvSpecLayers`), so `DOPPLER_TOKEN` typed `dopplerServiceToken` is masked and not handed to the process.
 
@@ -722,14 +726,18 @@ type's sensitivity ranks below `@sensitive` / `@public` and above `@defaultSensi
   | `op(ref)` | the `op://` text, `?connection=` added for a mapped instance; `OnePasswordGrammar` refuses `?attribute=otp` |
   | `doppler([name])` | `doppler://config:NAME?project=project` |
   | `awsSecret([ref], key=)` | `aws-sm://namePrefix+name#key`; a key with a dot also carries `Mapped.jsonPath` (tried when no top-level key has the whole name); without a key `#*`: a plain-string secret (one key named like the name's last segment) gives its string, otherwise the JSON of the fields |
+  | `bwp(query, field=)` | `bw://query/field` as a label only (connection, sources, launch summary); `Mapped.itemSearch` carries query and field, and the launch asks the connection's client (`VarlockItemSearch`, implemented by `BitwardenClient`) instead of listing a scope, since a Bitwarden reference names a place while `bwp()` searches, and `totp` is a code in a reference but the seed in varlock. A query with `/` can't be a segment and is refused (use the ID) |
 
   `allowMissing` (call, else instance; varlock truthiness) only for `infisical()` and `op()` (`VarlockProvider.allowMissing`);
   the missing-secret message of the others doesn't suggest it.
 
   `VarlockSecrets.call(reference, itemKey, init, instance)` is the inverse (`infisical()` when the secret has the item's name), or
   null when the instance can't name it (another environment / project than its `@init…`, Vault short references, AWS `#KEY`
-  short references, scope imports). `VarlockSecrets.find(text)` finds secret calls with static arguments in a `.env` file (for the
-  editor and reference updates; `op(…)` is left to the `op://` finder).
+  short references, scope imports; a Bitwarden `totp`, which is a code in a reference but the seed in `bwp()`). A Bitwarden
+  reference becomes `bwp("<item name>"[, field="f"])`: the item's name as bw's query, which finds it when no other item matches
+  that text. `VarlockSecrets.find(text)` finds secret calls with static arguments in a `.env` file (for the
+  editor and reference updates; `op(…)` is left to the `op://` finder, `bwp(…)` is left out since it searches rather than names a
+  place the keys index knows).
 
 **At launch** (`run/`). `EnvFileReferences.prepare` takes `prepareVarlock` when the mode is on:
 
@@ -809,6 +817,10 @@ rename edits), `VarlockPlatformTest` (a launch against `MockInfisical`, `MockVau
 `vaultSecret()`, `op()`, `ref()`, `concat()`, `fallback()`, raw JSON, masking and sources; missing secrets, unknown Vault URL,
 varlock defaults; `exec()` refused through the runner with no request and no command run; `@import` with `pick`, outside paths,
 missing files; `@currentEnv` precedence; the mode off; inline credentials; editor references and extract),
+`VarlockBitwardenPlatformTest` (`bwp()` against `MockBitwarden`: items in a folder, a collection and at the root, by name, ID
+and URI host plus username, every built-in field, the stored TOTP seed, custom fields ignoring case, a named instance,
+`bwSessionToken` masked and internal and never sent; no item, several items, a missing field and a query with `/`),
+`BitwardenGrammarTest` (bw's search and the plugin's field rules on a vault),
 `VarlockProvidersPlatformTest` (`doppler()` with instances against `MockDoppler`, `dopplerServiceToken` masked and internal;
 `awsSecret()` names, `#key`, `key=`, nested and dotted keys, plain and whole secrets, `namePrefix`, region mismatch and a
 `{env}/{project}` name layout against `MockAwsSecretsManager`; `awsParam()`, `vaultToken()` and the bulk loaders' messages,

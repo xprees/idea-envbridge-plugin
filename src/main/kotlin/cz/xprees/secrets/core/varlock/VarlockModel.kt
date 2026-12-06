@@ -59,6 +59,18 @@ enum class VarlockProvider(
         setOf("accessKeyId", "secretAccessKey", "sessionToken", "oidcRoleArn", "oidcSessionName", "oidcToken"),
         setOf("cacheTtl"), setOf("key"), allowMissing = false,
     ),
+
+    /**
+     * `@varlock/bitwarden-plugin`'s Password Manager half: `bwp("item", field=…)` with `@initBwp(…)`. The plugin reads through
+     * `bw get item`, so the item is found by bw's search, not by a path ([VarlockItemSearch]). `@initBwp` names no server (bw
+     * keeps its own), so the instance's connection is the binding's or the connection named like a named instance.
+     */
+    BITWARDEN(
+        "bw", "initBwp", setOf("bwp"), 2,
+        emptySet(),
+        setOf("sessionToken", "masterPassword"),
+        setOf("sessionTtl", "cacheTtl", "appDataDir"), setOf("field"), allowMissing = false,
+    ),
     ;
 
     /** Every argument of [initDecorator], in the order the editor offers them (`id` first). */
@@ -79,8 +91,22 @@ enum class VarlockProvider(
         fun ofInit(name: String): VarlockProvider? = entries.firstOrNull { it.initDecorator == name }
 
         /** Credential arguments that carry a secret itself (warned about when written inline), not just an identifier. */
-        val SECRET_CREDENTIALS = setOf("clientSecret", "oidcToken", "token", "secretId", "connectToken", "serviceToken", "secretAccessKey", "sessionToken")
+        val SECRET_CREDENTIALS = setOf("clientSecret", "oidcToken", "token", "secretId", "connectToken", "serviceToken", "secretAccessKey", "sessionToken", "masterPassword")
     }
+}
+
+/**
+ * A client that reads a varlock function's item by searching, as the plugin's CLI does, where an EnvBridge reference names a
+ * place instead (Bitwarden: `bwp()` reads `bw get item <query>`, and `field=totp` is the stored seed, not a code).
+ */
+interface VarlockItemSearch {
+    /**
+     * The value of [field] of the one item [query] finds, or null when it finds none. Blocking network I/O.
+     *
+     * @param fresh read current values (a launch), not the cached ones
+     * @throws cz.xprees.secrets.core.provider.SecretProviderException when several items match or the item has no such value
+     */
+    fun varlockItemField(query: String, field: String, fresh: Boolean): String?
 }
 
 /** The instance a function names when it names none (varlock's own name for it). */

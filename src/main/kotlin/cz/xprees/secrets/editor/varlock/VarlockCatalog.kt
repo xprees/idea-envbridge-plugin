@@ -6,7 +6,7 @@ import cz.xprees.secrets.core.varlock.VarlockProvider
 
 /**
  * What the varlock editor support knows about varlock 1.25.0: its functions (core and those of the 1Password 2.0.7, Infisical
- * 2.1.3, HashiCorp Vault 2.1.2, Doppler 2.0.2 and AWS 1.3.0 plugins), the plugins' `@init…` parameters and data types, the options
+ * 2.1.3, HashiCorp Vault 2.1.2, Doppler 2.0.2, AWS 1.3.0 and Bitwarden 2.0.3 plugins), the plugins' `@init…` parameters and data types, the options
  * of `@type` values, the values decorators take, deprecated decorators with their replacements and where varlock documents each
  * of them. Pure data; nothing here is ever evaluated.
  */
@@ -25,6 +25,7 @@ object VarlockCatalog {
         VAULT("initHcpVault", listOf("vault", "openbao"), "varlock.plugin.vault", "hashicorp-vault"),
         DOPPLER("initDoppler", listOf("doppler"), "varlock.plugin.doppler", "doppler"),
         AWS("initAws", listOf("aws-secrets"), "varlock.plugin.aws", "aws-secrets"),
+        BITWARDEN("initBwp", listOf("bitwarden"), "varlock.plugin.bitwarden", "bitwarden"),
         ;
 
         /** The provider EnvBridge resolves this plugin's functions with, which also lists the `@init…` parameters. */
@@ -50,6 +51,7 @@ object VarlockCatalog {
         "dopplerServiceToken" to Plugin.DOPPLER,
         "awsAccessKey" to Plugin.AWS,
         "awsSecretKey" to Plugin.AWS,
+        "bwSessionToken" to Plugin.BITWARDEN,
     )
 
     /** A function usable in values: its [name], the arguments shown in completion ([signature]) and where it comes from. */
@@ -91,6 +93,7 @@ object VarlockCatalog {
         Function("dopplerBulk", "()", Source.PLUGIN, Plugin.DOPPLER),
         Function("awsSecret", "(\"name#key\", key=)", Source.PLUGIN, Plugin.AWS),
         Function("awsParam", "(\"/path#key\", key=)", Source.PLUGIN, Plugin.AWS),
+        Function("bwp", "(\"item\", field=)", Source.PLUGIN, Plugin.BITWARDEN),
     )
 
     private val BY_NAME = FUNCTIONS.associateBy { it.name }

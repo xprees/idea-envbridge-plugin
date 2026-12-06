@@ -178,6 +178,7 @@ with *Layered .env files*, which the mode implies) and evaluates item values:
 | `op(op://vault/item/field)`, `op(id, op://…)`, `allowMissing=true` | The `op://` reference itself, through a 1Password connection; `@initOp(connectHost=…)` picks your Connect connection with that URL, `account=` prefers a connection with that account. `?attribute=otp` and other attributes are refused with a message |
 | `doppler()`, `doppler("KEY")`, `doppler(id, "KEY")` | `@initDoppler(project=…, config=…)` give the project and config |
 | `awsSecret()` (the item's name), `awsSecret("name")`, `awsSecret("name#key")`, `awsSecret("name#db.host")` (nested JSON), `awsSecret("name", key="k")`, `awsSecret(id, "name")` | AWS Secrets Manager, by the secret's exact name (also with a *Name layout* on the connection); `namePrefix` of `@initAws` is prepended, `region=` picks the connection of that region. Without a key: the secret's plain string, or its JSON |
+| `bwp("item")`, `bwp("item", field=username)`, `bwp(id, "item")` | A field of a Bitwarden / Vaultwarden vault item through a Bitwarden connection (`@initBwp(…)`), as the plugin reads it with `bw get item`: the item is its ID, or what bw's search finds by name, username, URI host or notes **anywhere in the vault** (several matches stop the launch, naming them). `field=` is `password` (the default), `username`, `notes`, `uri` (the first), `totp` (the **stored seed** or `otpauth://` URI, not a code, as varlock gives it) or a custom field by name, ignoring case |
 | `$NAME`, `${NAME}`, `${NAME:-default}`, `"text ${A} $B"`, `ref(NAME)` | Interpolation and references to other items (or values set on the run configuration). Single-quoted values are taken literally, `\$` isn't expanded |
 | `concat(…)`, `fallback(…)`, `forEnv(…)`, `eq`, `if`, `ifs`, `not`, `and`, `or`, `isEmpty`, `cache(x)` (just `x`) | Evaluated as varlock does |
 | `@currentEnv=$APP_ENV` | The environment of the launch (which `.env.[env]` files are read, what `forEnv(…)` sees): *Run with environment…* first, then the item `@currentEnv` names (its value on the run configuration, else in `.env.schema` / `.env` / `.env.local`), then EnvBridge's selected environment |
@@ -191,15 +192,17 @@ config with an EnvBridge reference such as `INFISICAL=infisical://*` / `DOPPLER=
 `remap`, plugin functions of other secret managers, …). Each stops the launch before anything is fetched with a message saying
 why; the notification names the variable and the function (never a value) and opens the file. `@plugin(…)` is ignored: plugins
 are never loaded. Function shapes follow the plugins as published: `@varlock/1password-plugin` 2.0.7, `infisical-plugin` 2.1.3,
-`hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2 and `aws-secrets-plugin` 1.3.0. `allowMissing=true` exists only for
-`infisical()` and `op()`, as in varlock. Plugin data types (`@type=dopplerServiceToken`, `awsAccessKey`, `opServiceAccountToken`,
+`hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2, `aws-secrets-plugin` 1.3.0 and `bitwarden-plugin` 2.0.3 (its `bwp()`).
+`allowMissing=true` exists only for
+`infisical()` and `op()`, as in varlock. Plugin data types (`@type=dopplerServiceToken`, `awsAccessKey`, `bwSessionToken`, `opServiceAccountToken`,
 …) are checked as the plugins check them and make a variable sensitive and internal where the plugin says so.
 
 **Instances and connections.** `@initInfisical(siteUrl=…)`, `@initHcpVault(url=…)` and `@initOp(connectHost=…)` choose the
 connection with that URL (`@initAws(region=…)` one with that region); a launch fails when you have none, EnvBridge never connects to a server you
 didn't add. Otherwise an instance with an ID (`@initHcpVault(id=prod, …)`, `vaultSecret(prod, …)`) uses your connection of that
-provider named like it (`prod`), and an instance without an ID the project's binding. **Credentials in `@init…`**
-(`clientSecret=`, `token=`, `secretId=`, `serviceToken=`, …) are never read; written inline, they get a warning. Items only
+provider named like it (`prod`), and an instance without an ID the project's binding (`@initBwp` names no server: `bw` keeps its own, so
+its instances always work this way). **Credentials in `@init…`**
+(`clientSecret=`, `token=`, `secretId=`, `serviceToken=`, `sessionToken=`, `masterPassword=`, …) are never read; written inline, they get a warning. Items only
 credentials refer to (`INFISICAL_CLIENT_SECRET=`) aren't required.
 
 Resolved values are secrets like any other: masked in the console (also a secret inside a `concat(…)`), listed in the launch
@@ -209,8 +212,10 @@ Values set on the run configuration win over the files. EnvBridge references (`i
 in the same files.
 
 In `.env` files the editor understands these functions too: masked hints, hover and *Secret missing* work on `infisical()`,
-`vaultSecret(…)`, `doppler(…)` and `awsSecret(…)` with plain arguments; *Extract Value to Secret Manager…* and *Bind to Secret…*
-(when clearing the value) write `KEY=infisical()` instead of a binding comment; renaming or moving a secret rewrites the
+`vaultSecret(…)`, `doppler(…)` and `awsSecret(…)` with plain arguments (not on `bwp(…)`, which searches the vault rather than naming
+an item's place); *Extract Value to Secret Manager…* and *Bind to Secret…*
+(when clearing the value) write `KEY=infisical()` instead of a binding comment (for a Bitwarden value `bwp("item")` or
+`bwp("item", field="f")`, named by the item's name; a `totp` value stays a reference, since `bwp()` would give the seed); renaming or moving a secret rewrites the
 functions that read it (`infisical("OLD")` → `infisical("NEW")`).
 
 ## In the editor

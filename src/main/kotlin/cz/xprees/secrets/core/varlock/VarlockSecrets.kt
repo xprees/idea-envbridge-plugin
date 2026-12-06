@@ -20,6 +20,7 @@ import cz.xprees.secrets.core.reference.SecretReference
  * | `op(op://vault/item/field)`, `op(id, op://…)` | the `op://` reference itself |
  * | `doppler()`, `doppler("KEY")`, `doppler(id, "KEY")` | `doppler://config:KEY?project=` (`project`, `config` of `@initDoppler`) |
  * | `awsSecret()`, `awsSecret("name")`, `awsSecret("name#key")`, `awsSecret("name#db.host")`, `awsSecret("name", key="k")`, `awsSecret(id, "name")` | `aws-sm://name#key` (`namePrefix` of `@initAws`); a dotted key is a path into nested JSON unless a top-level key has that name; without a key the whole secret (a plain string, or its JSON) |
+ * | `bwp("item")`, `bwp("item", field="f")`, `bwp(id, "item")` | `bw://item/f` (default field `password`) as the label; the item is found by bw's search across the whole vault ([Mapped.itemSearch]) and `field=totp` is the stored seed |
  *
  * `allowMissing` exists only for `infisical()` and `op()` (on the function, else on the instance); the other plugins always
  * fail on a missing secret.
@@ -37,6 +38,8 @@ object VarlockSecrets {
      * @property jsonPath AWS: the key as a dot-separated path into nested JSON (`#db.host`), used when no top-level key has the
      *   whole name (the plugin's `lookupJsonKey`: an exact top-level key wins)
      * @property allowMissing a missing secret is undefined instead of an error
+     * @property itemSearch Bitwarden `bwp()`: the item is what bw's search finds for the query, anywhere in the vault, and the
+     *   field is read as the plugin reads it ([VarlockItemSearch]); [reference] only names it (connection, scope, labels)
      */
     data class Mapped(
         val reference: SecretReference,
@@ -45,7 +48,11 @@ object VarlockSecrets {
         val singleField: Boolean = false,
         val jsonPath: List<String>? = null,
         val allowMissing: Boolean = false,
+        val itemSearch: ItemSearch? = null,
     )
+
+    /** `bwp(query, field=…)`: what `bw get item` is asked for, and the field the plugin reads from it. */
+    data class ItemSearch(val query: String, val field: String)
 
     /** varlock's truthiness of an evaluated argument as text (`allowMissing=forEnv(dev)`): undefined, `false` and "" are false. */
     private fun truthy(text: String?): Boolean = text != null && text != "" && text != "false"
@@ -70,6 +77,7 @@ object VarlockSecrets {
         require(args.none { it == null }) { "an argument has no value (a variable it refers to is not set)" }
         var awsName: String? = null
         var awsKey: String? = null
+        var itemSearch: ItemSearch? = null
         val text = when (provider) {
             VarlockProvider.INFISICAL -> {
                 val key = args.getOrNull(0) ?: itemKey
@@ -134,6 +142,18 @@ object VarlockSecrets {
                 "aws-sm://" + encodeAwsName(name) + "#" + (key?.let(::encodeAwsKey) ?: "*") +
                     ReferenceSyntax.formatQuery(listOfNotNull(connection?.let { "connection" to it }))
             }
+
+            VarlockProvider.BITWARDEN -> {
+                // bw trims the query; an empty field= is the default, as in the plugin
+                val query = args.getOrNull(0).orEmpty().trim()
+                require(query.isNotEmpty()) { "expects an item name or ID" }
+                val field = named["field"]?.ifEmpty { null } ?: "password"
+                require('/' !in query) { "an item query with / can't be read; name the item by its ID" }
+                require(query != "*" && query != "**" && field != "*" && field != "**") { "names no single item and field" }
+                itemSearch = ItemSearch(query, field)
+                "bw://" + ReferenceSyntax.encodeSegment(query) + "/" + ReferenceSyntax.encodeSegment(field) +
+                    ReferenceSyntax.formatQuery(listOfNotNull(connection?.let { "connection" to it }))
+            }
         }
         val reference = SecretReference.parse(text, listOf(provider.scheme)) ?: throw IllegalArgumentException("is not a ${provider.scheme} reference")
         // A function's allowMissing wins over its instance's (also allowMissing=false); only Infisical and 1Password have it
@@ -144,6 +164,7 @@ object VarlockSecrets {
                 Mapped(reference, whole = true, plainKey = awsName?.substringAfterLast('/'), allowMissing = allowMissing)
             provider == VarlockProvider.AWS && awsKey != null && '.' in awsKey!! ->
                 Mapped(reference, jsonPath = awsKey!!.split('.'), allowMissing = allowMissing)
+            itemSearch != null -> Mapped(reference, itemSearch = itemSearch)
             else -> Mapped(reference, allowMissing = allowMissing)
         }
     }
@@ -214,6 +235,14 @@ object VarlockSecrets {
                 fn("awsSecret", listOf(quote(if (key == environment) name else "$name#$key")))
             }
 
+            VarlockProvider.BITWARDEN.scheme -> {
+                // bwp() names the item by bw's search: its name (or ID) as the query. `totp` is a code in EnvBridge but the seed in
+                // varlock, and bwp() matches built-in names exactly and custom fields ignoring case, so those can't be named the same way
+                val item = SecretScope.normalizePath(reference.path).split('/').lastOrNull { it.isNotEmpty() } ?: return null
+                if ('/' in item || key == "totp") return null
+                fn("bwp", listOf(quote(item)) + if (key == "password") emptyList() else listOf("field=" + quote(key)))
+            }
+
             else -> null
         }
     }
@@ -267,8 +296,9 @@ object VarlockSecrets {
         val init = inits[secret.provider to secret.instance].orEmpty()
         val connection = secret.instance.takeIf { it != DEFAULT_INSTANCE }
         val mapped = runCatching { map(secret.provider, itemKey, args, named, init, connection) }.getOrNull() ?: return null
-        // Whole secrets and AWS dotted keys (perhaps a path into nested JSON) aren't a single listed secret
-        if (mapped.whole || mapped.jsonPath != null) return null
+        // Whole secrets and AWS dotted keys (perhaps a path into nested JSON) aren't a single listed secret; bwp() searches the
+        // vault instead of naming a place
+        if (mapped.whole || mapped.jsonPath != null || mapped.itemSearch != null) return null
         return Found(itemKey, secret.provider, secret.instance, call.range.first, call.range.last + 1, mapped.reference, init)
     }
 

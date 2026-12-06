@@ -111,7 +111,7 @@ sealed interface EnvSpecType {
 
         /**
          * The data types of the varlock plugins EnvBridge knows (`@varlock/1password-plugin` 2.0.7, `infisical-plugin` 2.1.3,
-         * `hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2, `aws-secrets-plugin` 1.3.0), by name.
+         * `hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2, `aws-secrets-plugin` 1.3.0, `bitwarden-plugin` 2.0.3), by name.
          */
         val PLUGIN: Map<String, PluginType> = listOf(
             PluginType("opServiceAccountToken", impliesSensitive = true, impliesInternal = true) { it.startsWith("ops_") },
@@ -122,6 +122,7 @@ sealed interface EnvSpecType {
             PluginType("dopplerServiceToken", impliesSensitive = true, impliesInternal = true),
             PluginType("awsAccessKey", impliesSensitive = false, impliesInternal = false) { Regex("[A-Z0-9]{20}").matches(it) },
             PluginType("awsSecretKey", impliesSensitive = true, impliesInternal = false) { it.length == 40 },
+            PluginType("bwSessionToken", impliesSensitive = true, impliesInternal = true) { it.isNotEmpty() },
         ).associateBy { it.name }
 
         /** The type names EnvBridge checks. */
