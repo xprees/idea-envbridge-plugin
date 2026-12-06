@@ -91,7 +91,9 @@ handed to the process in memory. Nothing is written to disk.</p>
       and <b>Workers secrets</b>, and creates, edits (sets a new value), rescopes and deletes them with an API token kept in the
       IDE's password storage. Cloudflare never returns values, so <code>cloudflare://</code> references are left out of launches
       with a warning. <i>Sync to Cloudflare…</i> pushes values from any other provider or a <code>.env</code> file into a store or
-      Worker, after a comparison by name</li>
+      Worker, after a comparison by name. In <code>wrangler.toml</code> / <code>wrangler.json(c)</code>: completion of
+      <code>store_id</code>, <code>secret_name</code> and <code>secrets.required</code>, warnings for names Cloudflare doesn't
+      have (with <i>Create secret…</i> and <i>Sync to Cloudflare…</i> fixes), Ctrl+click to the tool window</li>
   <li>Reads the Infisical CLI's <code>.infisical.yaml</code> / <code>.infisical.json</code> (project, environment, Git branch
       mapping, folder), so the plugin and <code>infisical run</code> pick the same environment</li>
 </ul>
@@ -707,9 +709,27 @@ secrets are created in batches. Each row reports its own outcome (one refusal do
 counts and the names that failed. *Read-only* refuses the sync, and a production-looking target (`worker:prod-api`,
 `store:prod…`) is confirmed first.
 
-The API address is `https://api.cloudflare.com/client/v4`. Planned next: Wrangler editor support (secret names in
-`secrets_store_secrets`), filling `wrangler dev`'s local store and `.dev.vars`, and signing in through `wrangler login`. Tested
-against a mock of the API; an opt-in test runs against a real account.
+**Wrangler files** (`wrangler.toml`, `wrangler.json`, `wrangler.jsonc`, the top level and `[env.<name>]`), using the names of
+every Cloudflare connection (limited to the file's `account_id` when it has one):
+
+- **Secrets Store bindings** (`secrets_store_secrets = [{ binding, store_id, secret_name }]`): completion of `store_id` (with
+  the store's name) and `secret_name` (the names in that store); a warning for a `secret_name` the store doesn't have and for a
+  `store_id` no account has.
+- **`secrets.required`** (the Worker's required secret names): completion from the secrets the Worker has in Cloudflare, and a
+  warning for a name that isn't set on the Worker (an environment's Worker is its `name`, else `<name>-<env>`, as Wrangler names
+  it).
+- **Quick-fixes**: *Create secret in Cloudflare…* (the New Secret dialog with the name and store or Worker filled in; you type
+  the value) and *Sync to Cloudflare…* (the sync dialog aimed at that store or Worker, with values from the `.dev.vars` / `.env`
+  files next to the Wrangler file or the bound environment).
+- **Navigation**: Ctrl+click (*Go to Declaration*) on a `store_id`, `secret_name`, required name or the Worker's `name` selects it
+  in the Secrets tool window; a gutter icon on `name` says how many secrets that Worker has.
+
+Nothing is checked without a Cloudflare connection (or where the token may not list stores or Workers). The editor only uses
+names listed in the background from your own connections (cached like the rest of EnvBridge), never sends a request for what a
+Wrangler file says, and never shows a value (Cloudflare has none to give).
+
+The API address is `https://api.cloudflare.com/client/v4`. Planned next: filling `wrangler dev`'s local store and `.dev.vars`,
+and signing in through `wrangler login`. Tested against a mock of the API; an opt-in test runs against a real account.
 
 ## Security
 

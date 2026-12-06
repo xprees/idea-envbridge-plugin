@@ -16,6 +16,7 @@
     <depends optional="true" config-file="secrets-terminal.xml">org.jetbrains.plugins.terminal</depends>
     <depends optional="true" config-file="secrets-rider.xml">com.intellij.modules.rider</depends>
     <depends optional="true" config-file="secrets-json.xml">com.intellij.modules.json</depends>
+    <depends optional="true" config-file="secrets-toml.xml">org.toml.lang</depends>
     <depends optional="true" config-file="secrets-database.xml">com.intellij.database</depends>
     <depends optional="true" config-file="secrets-spellchecker.xml">com.intellij.modules.spellchecker</depends>
     <!-- Inlay hints are registered per language, in the plugin that defines it -->
@@ -38,6 +39,9 @@
                         dynamic="true"/>
         <!-- Reading and replacing the environment variables of one kind of run configuration -->
         <extensionPoint qualifiedName="cz.xprees.secrets.envPatcher" interface="cz.xprees.secrets.run.EnvPatcher" dynamic="true"/>
+        <!-- Reading a Wrangler configuration file (TOML, JSON) into the language-neutral model of the Cloudflare editor support -->
+        <extensionPoint qualifiedName="cz.xprees.secrets.wranglerParser" interface="cz.xprees.secrets.cloudflare.wrangler.WranglerParser"
+                        dynamic="true"/>
     </extensionPoints>
 
     <extensions defaultExtensionNs="cz.xprees.secrets">
@@ -103,6 +107,13 @@
         <gotoDeclarationHandler implementation="cz.xprees.secrets.editor.varlock.VarlockGotoDeclarationHandler"/>
         <enterHandlerDelegate implementation="cz.xprees.secrets.editor.varlock.VarlockEnterHandler"/>
         <colorSettingsPage implementation="cz.xprees.secrets.editor.varlock.VarlockColorSettingsPage"/>
+        <!-- Wrangler files (wrangler.toml / .json / .jsonc): Cloudflare Secrets Store bindings and secrets.required; the model comes
+             from the parsers in secrets-toml.xml / secrets-json.xml, gutter icons are registered there too -->
+        <completion.contributor language="any" implementationClass="cz.xprees.secrets.cloudflare.wrangler.WranglerCompletionContributor"/>
+        <localInspection shortName="EnvBridgeWranglerSecrets" bundle="messages.SecretsBundle" key="wrangler.inspection.display.name"
+                         groupKey="inspection.group.name" enabledByDefault="true" level="WARNING"
+                         implementationClass="cz.xprees.secrets.cloudflare.wrangler.WranglerSecretsInspection"/>
+        <gotoDeclarationHandler implementation="cz.xprees.secrets.cloudflare.wrangler.WranglerGotoDeclarationHandler"/>
         <codeInsight.inlayActionHandler handlerId="cz.xprees.secrets.showSecret"
                                         implementationClass="cz.xprees.secrets.editor.ShowSecretInlayActionHandler"/>
         <intentionAction>

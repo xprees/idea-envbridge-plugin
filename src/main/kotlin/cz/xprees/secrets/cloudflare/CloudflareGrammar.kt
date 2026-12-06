@@ -7,8 +7,7 @@ import cz.xprees.secrets.core.reference.ReferenceSyntax
 import cz.xprees.secrets.core.reference.SecretReference
 
 /**
- * Names of Cloudflare secrets. They say **which** secret is meant (the tool window's *Copy Reference*, later the Wrangler
- * editor support), but never resolve to a value: Cloudflare doesn't return values, so launches leave these references out
+ * Names of Cloudflare secrets. They say **which** secret is meant (the tool window's *Copy Reference*), but never resolve to a value: Cloudflare doesn't return values, so launches leave these references out
  * with a warning (see [cz.xprees.secrets.core.provider.SecretProvider.readsValues]).
  *
  * ```
@@ -81,6 +80,6 @@ object CloudflareGrammar : ReferenceGrammar {
     // A Cloudflare connection can't be bound: no reference reads "the bound" store or Worker
     override fun boundReference(scheme: String, bound: SecretScope?, key: String?): SecretReference? = null
 
-    // Completion of Cloudflare names comes with the Wrangler editor support (a later version), not inside references
+    // Cloudflare names are completed where Wrangler files use them (cloudflare/wrangler), not inside references
     override fun completionContext(body: String): ReferenceCompletion? = null
 }

@@ -80,7 +80,13 @@ class CloudflareProvider : SecretProvider {
     }
 
     override fun forget(connectionId: String?) {
-        if (connectionId == null) CloudflareClient.notes.clear() else CloudflareClient.notes.remove(connectionId)
+        if (connectionId == null) {
+            CloudflareClient.notes.clear()
+            CloudflareClient.unreadable.clear()
+        } else {
+            CloudflareClient.notes.remove(connectionId)
+            CloudflareClient.unreadable.remove(connectionId)
+        }
     }
 
     override fun listingNote(connection: SecretConnection): String? = CloudflareClient.notes[connection.id]?.takeIf { it.isNotEmpty() }?.joinToString("; ")
@@ -238,30 +244,37 @@ class CloudflareClient(private val connection: SecretConnection) : SecretsClient
     override fun listProjects(): List<ProviderProject> {
         val token = credentials.token()
         val problems = mutableListOf<String>()
+        val refused = mutableSetOf<String>()
         val projects = accounts(token).sortedBy { it.name.lowercase() }.map { account ->
-            val stores = optional(problems, "Secrets Stores of ${account.name}") { api.stores(token, account.id) }.map { store ->
+            val stores = optional(problems, "Secrets Stores of ${account.name}", { refused += unreadableKey(account.id, CloudflareGrammar.STORE) }) {
+                api.stores(token, account.id)
+            }.map { store ->
                 ProviderEnvironment(
                     slug = CloudflareGrammar.environment(CloudflareGrammar.STORE, store.id),
                     name = "Secrets Store ${store.name}",
                     metadata = SecretMetadata(description = "Secrets Store ${store.name} (ID ${store.id})"),
                 )
             }
-            val workers = optional(problems, "Workers of ${account.name}") { api.scripts(token, account.id) }.sortedBy { it.name }.map { script ->
+            val workers = optional(problems, "Workers of ${account.name}", { refused += unreadableKey(account.id, CloudflareGrammar.WORKER) }) {
+                api.scripts(token, account.id)
+            }.sortedBy { it.name }.map { script ->
                 ProviderEnvironment(slug = CloudflareGrammar.environment(CloudflareGrammar.WORKER, script.name), name = "Worker ${script.name}")
             }
             ProviderProject(id = account.id, name = account.name, slug = account.id, environments = stores + workers, organizationId = account.id)
         }
         notes[connection.id] = problems
+        unreadable[connection.id] = refused
         return projects
     }
 
     /** [read], or nothing with a note when the token may not read it (a missing permission isn't an error for the whole list). */
-    private fun <T> optional(problems: MutableList<String>, what: String, read: () -> List<T>): List<T> = try {
+    private fun <T> optional(problems: MutableList<String>, what: String, forbidden: () -> Unit, read: () -> List<T>): List<T> = try {
         read()
     } catch (e: SecretProviderException) {
         when (e.kind) {
             Kind.FORBIDDEN -> {
                 problems += "$what: no permission"
+                forbidden()
                 emptyList()
             }
             Kind.NOT_FOUND -> emptyList()
@@ -511,5 +524,14 @@ class CloudflareClient(private val connection: SecretConnection) : SecretsClient
 
         /** What the last listing of each connection couldn't read (permissions), for the tool window's note. */
         val notes = ConcurrentHashMap<String, List<String>>()
+
+        /**
+         * What the last listing of each connection was refused, as [unreadableKey]s: the Wrangler editor support stays quiet about
+         * stores or Workers it couldn't see rather than calling them unknown.
+         */
+        val unreadable = ConcurrentHashMap<String, Set<String>>()
+
+        /** `<account ID>/store` or `<account ID>/worker`. */
+        fun unreadableKey(accountId: String, kind: String) = "$accountId/$kind"
     }
 }

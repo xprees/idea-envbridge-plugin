@@ -19,6 +19,12 @@
   ticked and confirmed. Optional name mapping (prefix, case), comment and scopes for new store secrets. Values are read only when
   the sync runs and never shown; a Worker gets one new version for all changes. Each secret reports its own outcome; *Read-only*
   and the production guard apply
+- **Wrangler files and Cloudflare secrets.** In `wrangler.toml`, `wrangler.json` and `wrangler.jsonc` (top level and
+  `[env.<name>]`): completion of `store_id` and `secret_name` in `secrets_store_secrets` bindings and of `secrets.required` names,
+  from your Cloudflare connections; warnings for a secret the store doesn't have, an unknown store ID and a required secret that
+  isn't set on the Worker, with *Create secret in Cloudflare…* and *Sync to Cloudflare…* quick-fixes; Ctrl+click selects the store,
+  Worker or secret in the Secrets tool window, and a gutter icon on the Worker's `name` shows how many secrets it has. Quiet without
+  a Cloudflare connection; names only, listed in the background, never a request for what the file says
 - **Bitwarden and Vaultwarden.** A new secret manager: `bw://Work/Database/password` reads a value of a vault item, from a
   folder or collection (nested ones as more segments; names or IDs), an item and a field: `username`, `password`, `totp` (the
   current code, computed from the stored key; `otpauth://` keys too), `uri`, `notes` or a custom field (text, hidden, boolean).

@@ -56,6 +56,7 @@ cz.xprees.secrets
                AwsMemory (listing and values in memory), AwsSso (IAM Identity Center sign-in)
   cloudflare/  CloudflareProvider, CloudflareClient, CloudflareApi / CloudflareHttp (REST v4), CloudflareGrammar (cloudflare://),
                CloudflareCredentials (API token; later `wrangler auth token`). Write-only: lists names, never reads values
+               wrangler/: Wrangler file model (TOML, JSON), CloudflareIndex, completion / inspection / navigation
   run/         launch-time injection: SecretsProgramRunner (clone-and-delegate), EnvPatcher extension point, per-tech patchers
   ui/          tool window, settings pages, login dialogs, notifications
   editor/      (M3) completion, inlays, hover, inspections, console masking, status bar
@@ -2377,11 +2378,12 @@ from**, never read from.
    file) into a Secrets Store or a Worker's secrets, with a diff dialog by name (*add*, *overwrite* unticked, *only in Cloudflare*
    unticked and confirmed before deleting). Values are read fresh from the source and go only into request bodies. This is also
    where copying *into* Cloudflare from another provider lands (*Paste* onto a Cloudflare store or Worker opens the dialog).
-3. **Wrangler editor support**: in `wrangler.toml` / `wrangler.json(c)`, completion of `secret_name` (and `store_id`) in
-   `secrets_store_secrets` bindings and of names in the `secrets` property from the bound account's listings; an inspection for a
-   binding whose secret doesn't exist in the store (or a declared Worker secret that isn't set), with quick-fixes *Create Secret…*
-   (the New Secret dialog prefilled) and *Sync from…* (PR 2's dialog). Needs a Cloudflare connection chosen per project (not the
-   value binding, which stays off for Cloudflare), probably from `account_id` in the Wrangler file.
+3. **Wrangler editor support** (done, see "Wrangler files" below): in `wrangler.toml` / `wrangler.json(c)`, completion of
+   `store_id` and `secret_name` in `secrets_store_secrets` bindings and of `secrets.required` names; an inspection for a binding
+   whose secret doesn't exist in the store, an unknown store ID and a required secret the Worker doesn't have, with quick-fixes
+   *Create secret in Cloudflare…* (the New Secret dialog prefilled) and *Sync to Cloudflare…* (PR 2's dialog); navigation to the
+   tool window and a gutter icon on the Worker's `name`. No per-project Cloudflare connection: every Cloudflare connection is
+   used, narrowed by the file's `account_id`.
 4. **Local dev bridge**: fill Miniflare's local Secrets Store (`wrangler secrets-store secret create … ` without `--remote`, or
    the local state directory `.wrangler/state`) and `.dev.vars` from other providers, so `wrangler dev` gets real values without
    committing them. Values written locally are unencrypted (Cloudflare's own warning), so this is an explicit action with a
@@ -2534,6 +2536,53 @@ says.
   messages (or the plugin's) with every value of the sync masked out; values never reach logs, notifications, exceptions, URLs,
   settings or undo (nothing is written to the editor).
 
+### Wrangler files (PR 3)
+
+Code: `cloudflare/wrangler/` — `WranglerModel` (language-neutral model), `WranglerParsers` (`TomlWranglerParser`,
+`JsonWranglerParser`), `CloudflareIndex` (the names), `WranglerEditor` (completion, inspection, quick-fixes, navigation, gutter).
+
+- **Files**: `wrangler.toml`, `wrangler.json`, `wrangler.jsonc` by name (`.jsonc` is the IDE's JSON language). A parser turns the
+  PSI into a small tree (`WNode`: objects, arrays, strings with their elements; TOML tables, `[[array tables]]`, dotted keys and
+  inline tables merged as TOML defines them), and `WranglerModel.interpret` reads, for the top level and each `env.<name>`: the
+  Worker's script name (an environment's own `name`, else `<name>-<env>`, Wrangler's naming for non-service environments), its
+  `secrets.required` strings, its `secrets_store_secrets` bindings and `account_id` (an environment's, else the top level's). The
+  model is cached per file (`CachedValuesManager`, PSI modification). The TOML plugin is bundled with most IDEs but not all, so the
+  parsers are registered through the `cz.xprees.secrets.wranglerParser` extension point from `secrets-toml.xml` (optional
+  `org.toml.lang`) and `secrets-json.xml` (optional `com.intellij.modules.json`), as are the per-language gutter providers;
+  completion, the inspection and the goto handler are language-neutral and do nothing outside Wrangler files.
+- **`secrets.required`** exists in current Wrangler (changelog 2026-03-24, *Configuration › Secrets*): `{"secrets": {"required":
+  [...]}}` / `[secrets] required = [...]`, per environment; `wrangler deploy` fails when one isn't set on the Worker. So it gets
+  completion, the missing-secret warning and the fixes too.
+- **Names** (`CloudflareIndex`, project service, like `KeysIndex`): every Cloudflare connection with a token (a Cloudflare
+  connection is never the project binding), its accounts, their stores with their secret names, and their Workers' script names,
+  all through `SecretsService`'s memory-only cache, loaded on a pooled thread, reloaded when connections change or the snapshot is
+  older than `KeysIndex.refreshIntervalMs()`, and after a quick-fix wrote. A Worker's secret names are read only when an editor
+  asks for that Worker, once at a time, and only for a script the account listed. Editor features use what is loaded and never
+  wait; a load that changes anything restarts highlighting. `CloudflareClient.unreadable` records the listings a token was refused
+  (403), so the editor can tell "no such store" from "couldn't look".
+- **Security**: store IDs, secret names and Worker names in a Wrangler file are untrusted; they are only compared with names the
+  user's own connections listed, so they never reach a URL, header or body, and no request goes anywhere but the connection's API
+  address. `account_id` only narrows which listed accounts are compared. Values: none are shown (there are none to read); *Create
+  secret…* types the value into the New Secret dialog's password field and *Sync to Cloudflare…* reads values only when the sync
+  runs, as in PR 2.
+- **Inspection** (`EnvBridgeWranglerSecrets`, warning): a `secret_name` its store (by `store_id`) doesn't have, when that store's
+  names could be listed; a `store_id` none of the file's accounts has, only when every one of them listed its stores; a
+  `secrets.required` name that the Worker (found by script name; quiet when no account has that Worker, e.g. before its first
+  deploy) doesn't have, once its names are loaded. Nothing without a connection, an account matching `account_id`, or permission.
+- **Quick-fixes**: *Create secret &lt;name&gt; in Cloudflare (&lt;store or worker&gt;)…* opens `NewSecretDialog` for that store or
+  Worker with the name filled in, then selects the new secret in the tool window. *Sync to Cloudflare (&lt;target&gt;)…* opens
+  `SyncToCloudflareDialog` with that target preselected; the source is chosen from the `.dev.vars*` and `.env*` files next to the
+  Wrangler file (not templates or defaults files) and the project's bound environment (a popup when there are several; a
+  notification when there are none).
+- **Completion**: `store_id` → store IDs (tail: the store's name, type: the account; the name is also a lookup string),
+  `secret_name` → the names in the binding's store (in every store when `store_id` is unknown), `secrets.required` → the
+  Worker's secret names not yet listed, `name` → the account's Worker scripts. Only inside string literals.
+- **Navigation**: `WranglerGotoDeclarationHandler` returns a `ToolWindowTarget` (a `FakePsiElement` whose `navigate` calls
+  `SecretsToolWindowFactory.select`) for a known store, store secret, required name of a known Worker, or the Worker's `name`. The
+  gutter icon on `name` (TOML and JSON) says "Worker api in Cloudflare (Acme): 2 secrets" and selects the Worker on click.
+- **Not done**: `.dev.vars` names compared with `secrets.required` (PR 4 territory), Workers for Platforms, service environments
+  (`legacy_env = false`), a per-project choice of Cloudflare connection, and `wrangler.toml` without the TOML plugin.
+
 ### Dashboard
 
 `https://dash.cloudflare.com/<account>/secrets-store` for a store, `…/<account>/workers/services/view/<script>/production/settings`
@@ -2557,6 +2606,11 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
   Worker's mapped names in one version, a partial failure reported per row without values, *Read-only* refusing before any read
   or request, the production confirmation, an Infisical environment (and a selection) as the source, a `.env.production` file
   (plain values, a reference read from `prod`, rows that can't be synced, an edit after the comparison).
+- `WranglerPlatformTest`: the model of TOML and JSONC files (tables, array tables, inline tables, environments, `<name>-<env>`),
+  the inspection in both (missing store secret, unknown store, required secret not set; quiet without a connection, without
+  Secrets Store permission, and for another `account_id`), quick-fixes offered for store and Worker targets, completion of
+  `store_id`, `secret_name` and `secrets.required`, navigation targets, the gutter icon's count, the sync sources beside the
+  file, and no request for names a file makes up.
 - `CloudflareIntegrationTest` (opt-in, `OptionalAccountTests`): with `ENVBRIDGE_IT_CF_API_TOKEN` and `ENVBRIDGE_IT_CF_ACCOUNT_ID`
   (optionally `ENVBRIDGE_IT_CF_WORKER`, a throwaway Worker) it signs in, lists, creates, changes and deletes a store secret (and a
   Worker secret) on a real account; it skips otherwise.
