@@ -2384,10 +2384,12 @@ from**, never read from.
    *Create secret in Cloudflare…* (the New Secret dialog prefilled) and *Sync to Cloudflare…* (PR 2's dialog); navigation to the
    tool window and a gutter icon on the Worker's `name`. No per-project Cloudflare connection: every Cloudflare connection is
    used, narrowed by the file's `account_id`.
-4. **Local dev bridge**: fill Miniflare's local Secrets Store (`wrangler secrets-store secret create … ` without `--remote`, or
-   the local state directory `.wrangler/state`) and `.dev.vars` from other providers, so `wrangler dev` gets real values without
-   committing them. Values written locally are unencrypted (Cloudflare's own warning), so this is an explicit action with a
-   confirmation and `.dev.vars` / `.wrangler/` checked against `.gitignore`.
+4. **Local dev bridge** (done, see "Local dev bridge" below): `wrangler dev` / `wrangler pages dev` and Vite with
+   `@cloudflare/vite-plugin` launched from a run configuration get secret-manager values through their process environment (no
+   file); *Fill .dev.vars from Secret Manager…* writes references into `.env.<env>` (preferred) or plain values into
+   `.dev.vars.<env>` (owner-only, `.gitignore` offered); *Seed Local Secrets Store…* runs the project's own
+   `wrangler secrets-store secret create` (local, value on stdin); an inspection for `secrets.required` names a `.dev.vars` file
+   lacks.
 5. **`wrangler login` method**: a second auth method that gets a token from `wrangler auth token` (the Wrangler CLI's OAuth
    session; argv names no secret, stdout parsed in memory, never logged), implementing `CloudflareCredentials` so the client
    doesn't change. Wrangler's token expires; it is asked for per operation, not stored.
@@ -2580,8 +2582,78 @@ Code: `cloudflare/wrangler/` — `WranglerModel` (language-neutral model), `Wran
 - **Navigation**: `WranglerGotoDeclarationHandler` returns a `ToolWindowTarget` (a `FakePsiElement` whose `navigate` calls
   `SecretsToolWindowFactory.select`) for a known store, store secret, required name of a known Worker, or the Worker's `name`. The
   gutter icon on `name` (TOML and JSON) says "Worker api in Cloudflare (Acme): 2 secrets" and selects the Worker on click.
-- **Not done**: `.dev.vars` names compared with `secrets.required` (PR 4 territory), Workers for Platforms, service environments
+- **Not done**: Workers for Platforms, service environments
   (`legacy_env = false`), a per-project choice of Cloudflare connection, and `wrangler.toml` without the TOML plugin.
+
+### Local dev bridge (PR 4)
+
+Code: `WranglerLocalDev` (Wrangler's rules, quoting, merging, private writes, `GitIgnore`), `WranglerLaunch` (the launch
+adjustment), `DevVarsFill`, `LocalSecretsStoreSeed`, `WranglerLocalDevEditor` (inspection, quick-fix, actions) and
+`WranglerLocalDevDialogs`; `DotenvTools` knows `wrangler`.
+
+**How a local Worker gets its secrets** (verified in Wrangler 4.171.0's `wrangler-dist/cli.js`, `getVarsForDev` / `loadDotEnv`
+from `dev-helpers/src/dev-vars.ts`; `@cloudflare/vite-plugin` 1.72.1 calls the same code through `unstable_getVarsForDev`; and the
+docs page developers.cloudflare.com/workers/local-development/environment-variables/):
+
+1. Next to the Wrangler file, `.dev.vars.<env>` (with `--env` / `CLOUDFLARE_ENV`) else `.dev.vars`. If one exists, **only that
+   file** is read: no `.env` file, no process environment.
+2. Otherwise, unless `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false`: `.env`, `.env.local`, `.env.<env>`, `.env.<env>.local`, merged.
+3. The **process environment** goes on top (dotenv-expand, process wins) when the Worker declares `secrets` (then only the
+   `secrets.required` names, and existing `vars`, are kept) or `CLOUDFLARE_INCLUDE_PROCESS_ENV=true` (every process variable
+   becomes a local binding).
+
+**Launches** (`WranglerLaunch`, from `SecretsProgramRunner` after resolution, in the in-memory copy of the configuration): a
+`wrangler dev` / `wrangler pages dev` command (npm script, Node.js, shell, any package runner, with `--config` / `-c` and `--env` /
+`-e`), or a Vite launch of a package that depends on `@cloudflare/vite-plugin` (environment from `CLOUDFLARE_ENV`). The Wrangler
+file is found as Wrangler finds it (every directory up for `wrangler.json`, then `.jsonc`, then `.toml`, not above the project).
+Values from secret managers are already in the launch's environment, so:
+
+- the Worker declares `secrets` (top level or the environment's): nothing to change, Wrangler takes the required names;
+- no `secrets`: `CLOUDFLARE_INCLUDE_PROCESS_ENV=true` is added to the copy (the launch summary says so). A value the user set
+  for it stands; anything but `true` gets a warning naming the variables that won't arrive;
+- a `.dev.vars` file Wrangler would read: a warning (names only) that it shuts the process environment out; nothing is changed or
+  written. `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false` is only noted.
+
+References in `.env` / `.env.local` / `.env.<env>(.local)` are resolved at launch like other tools' dotenv files
+(`EnvFileReferences`; the mode is safe-checked), so a reference file is enough for a launch. Nothing is written to disk on launch.
+
+**Fill .dev.vars from Secret Manager…** (editor and project view on a Wrangler or `.dev.vars` file; the inspection's quick-fix):
+names from `secrets.required` of the chosen environment (every key of the bound environment when it has none), values
+from the bound value-reading provider (`LocalDevSource` wraps `ProviderSyncSource`). Keys load on a pooled thread, values only
+when *OK* runs, under a progress dialog. Rows: *Add* (ticked) and *Overwrite* (exists in the file, **unticked**); a name the
+secret manager lacks can't be ticked. Two modes:
+
+- **References in `.env.<env>`** (default, preferred): `NAME=infisical://…` with an explicit environment where the Worker
+  environment is named; no value is read; written through the document (undoable) like other `.env` edits. Not offered while a
+  `.dev.vars` file exists (Wrangler would then ignore `.env`).
+- **Plain values in `.dev.vars.<env>`**: a confirmation that the values land unencrypted on disk; the production guard
+  (`ProdGuard`, when the bound environment is production-like); values quoted so `dotenv` reads them back exactly (a value with
+  `\r` or every quote kind is refused for that row); merged into the file (other lines kept); written with `writePrivate`
+  (a new `rw-------` file next to it, then an atomic move, never through the document, so not in undo); the VFS refreshed. If the
+  file isn't git-ignored, adding `.dev.vars*` to the repository's `.gitignore` is offered (ticked) and done through the document.
+
+*Read-only* does not block either mode (local file writes, as for the existing `.env` actions). The notification gives counts
+and names, never values.
+
+**Seed Local Secrets Store…** (Wrangler files with `secrets_store_secrets`): one row per binding (store ID and secret name
+checked against Wrangler's rules; the name must be a key of the bound environment). It runs the project's own
+`node_modules/.bin/wrangler secrets-store secret create <store-id> --name=<NAME> --scopes=workers --config=<file>` (no
+`--remote`: local is Wrangler's default) in the Wrangler file's directory, **the value on stdin** (Wrangler reads stdin when it
+isn't a TTY and trims trailing whitespace, so such values are refused up front), `WRANGLER_SEND_METRICS=false`, 120 s timeout,
+output capped and only its last lines kept, masked, for a failure. Miniflare's admin `create` is a put by name, so seeding again
+overwrites. Refused in an untrusted project (it runs project code) and without a local `wrangler`. The local state
+(`.wrangler/state`, unencrypted, per Cloudflare) gets the `.gitignore` offer for `.wrangler/`. Writing the state directory
+directly was rejected: its layout is Miniflare's internal format.
+
+**Inspection** `EnvBridgeWranglerDevVars`: for each Worker environment with `secrets.required`, if the `.dev.vars` file Wrangler
+would read exists, each required name it lacks is a warning on the name, fixed by *Fill .dev.vars from secret manager*. No
+`.dev.vars` file, no warning (values may come from `.env` or the launch). Reads only the file next to the Wrangler file.
+
+**Not done / limits**: terminal launches aren't adjusted (set `CLOUDFLARE_INCLUDE_PROCESS_ENV` or declare `secrets`);
+`CLOUDFLARE_INCLUDE_PROCESS_ENV` exposes the whole process environment to the local Worker; injected names outside
+`secrets.required` are dropped by Wrangler silently; `--env-file` isn't followed; the launch reads the Wrangler file's committed
+PSI; Windows has no POSIX permissions (the directory's ACL applies) and `wrangler.cmd` is untested; the `.gitignore` check reads
+`.gitignore` files only (no global excludes or `.git/info/exclude`); Local History may keep an earlier `.dev.vars` content.
 
 ### Dashboard
 
@@ -2611,6 +2683,14 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
   Secrets Store permission, and for another `account_id`), quick-fixes offered for store and Worker targets, completion of
   `store_id`, `secret_name` and `secrets.required`, navigation targets, the gutter icon's count, the sync sources beside the
   file, and no request for names a file makes up.
+- `WranglerLocalDevTest` (plain JUnit): `wrangler dev` detection (`--env`, `CLOUDFLARE_ENV`, `--config`), quoting read back by
+  dotenv, merging, `.gitignore` patterns and lookup, owner-only writes, the launch adjustment (each case, no value in warnings),
+  seeding commands with names only.
+- `WranglerLocalDevPlatformTest`: a `wrangler dev` launch gets values through its environment with no file written (with and
+  without `secrets`), the `.dev.vars` warning, the Vite plugin target; the fill with values (diff, add vs. overwrite only when
+  ticked, owner-only, `.gitignore` offered once, declined confirmation writes nothing) and with references (explicit environment);
+  the production prompt; the inspection and its quick-fix; seeding (value only on stdin, masked failure, no `wrangler`, a fake
+  `wrangler` script checking argv and stdin).
 - `CloudflareIntegrationTest` (opt-in, `OptionalAccountTests`): with `ENVBRIDGE_IT_CF_API_TOKEN` and `ENVBRIDGE_IT_CF_ACCOUNT_ID`
   (optionally `ENVBRIDGE_IT_CF_WORKER`, a throwaway Worker) it signs in, lists, creates, changes and deletes a store secret (and a
   Worker secret) on a real account; it skips otherwise.
@@ -2646,6 +2726,7 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
 | A concurrent change to an AWS secret silently overwritten by a read-modify-write | Writes go to a version that isn't current yet and become current only through `UpdateSecretVersionStage` with `RemoveFromVersionId` = the version read; AWS refuses the move if anything else became current meanwhile. |
 | IAM Identity Center tokens leaking | Access and refresh tokens and the client secret live in PasswordSafe only, go only to AWS's OIDC and portal endpoints of the configured region (request bodies, the `x-amz-sso_bearer_token` header), never into URLs, logs or messages; role credentials stay in memory; sign-out logs out on the portal. The device code is phishing-resistant as for Doppler: the IDE shows the code it asked for, only an `https` verification address is opened. |
 | Cloudflare API token or values exposed | The token lives in PasswordSafe only and goes only in the `Authorization` header to the connection's API address; values go only into request bodies (Cloudflare never returns them); error texts carry only Cloudflare's `errors[].message` with the written value masked out. A write-only reference is never passed to a process, not even as its text. |
+| Values for `wrangler dev` left on disk or committed | Launches pass values only through the process environment (in memory). Plain values go into `.dev.vars` only by an explicit action with a confirmation and the production guard, written owner-only by an atomic move, with a `.gitignore` entry offered; references in `.env` are preferred. Seeding the local store sends each value on `wrangler`'s stdin, never argv, and needs a trusted project. |
 | Phishing of a device-code style sign-in (Doppler) | The IDE shows the code it asked for and tells the user to approve only if the browser shows the same one; the polling code never leaves the IDE except to Doppler, in a request body; only an `https` sign-in address is opened. |
 | Secret values copied into a committed `.env.example` | *Update .env.example* and the template fix write `KEY=` only, *Create .env from Template…* writes references (binding comments); no template feature reads a secret's value. Templates get no plaintext-secret warnings or binding intentions, so nothing suggests putting a reference or value there. |
 | Untrusted repository ships run configurations with references | Running a configuration hands the referenced secrets to its code, as running it with any environment would. References are visible in the run configuration, and the IDE's Trusted Projects mode keeps untrusted projects from running anything. |

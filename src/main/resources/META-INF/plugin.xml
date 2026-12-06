@@ -113,6 +113,10 @@
         <localInspection shortName="EnvBridgeWranglerSecrets" bundle="messages.SecretsBundle" key="wrangler.inspection.display.name"
                          groupKey="inspection.group.name" enabledByDefault="true" level="WARNING"
                          implementationClass="cz.xprees.secrets.cloudflare.wrangler.WranglerSecretsInspection"/>
+        <!-- wrangler dev: secrets.required names that the .dev.vars file Wrangler reads doesn't have (local only) -->
+        <localInspection shortName="EnvBridgeWranglerDevVars" bundle="messages.SecretsBundle" key="wrangler.devvars.display.name"
+                         groupKey="inspection.group.name" enabledByDefault="true" level="WARNING"
+                         implementationClass="cz.xprees.secrets.cloudflare.wrangler.WranglerDevVarsInspection"/>
         <gotoDeclarationHandler implementation="cz.xprees.secrets.cloudflare.wrangler.WranglerGotoDeclarationHandler"/>
         <codeInsight.inlayActionHandler handlerId="cz.xprees.secrets.showSecret"
                                         implementationClass="cz.xprees.secrets.editor.ShowSecretInlayActionHandler"/>
@@ -169,6 +173,19 @@
         <action id="cz.xprees.secrets.SyncDotEnvToCloudflare" class="cz.xprees.secrets.ui.actions.SyncDotEnvToCloudflareAction"
                 text="Sync to Cloudflare…"
                 description="Push this .env file's values into a Cloudflare Secrets Store or a Worker's secrets, after a comparison by name">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
+        <!-- Wrangler local dev: .dev.vars (or references in .env) and Miniflare's local Secrets Store from the bound environment -->
+        <action id="cz.xprees.secrets.FillDevVars" class="cz.xprees.secrets.cloudflare.wrangler.FillDevVarsAction"
+                text="Fill .dev.vars from Secret Manager…"
+                description="Write the Worker's secrets.required names for wrangler dev from the bound environment: references in .env, or values in .dev.vars">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
+        <action id="cz.xprees.secrets.SeedLocalSecretsStore" class="cz.xprees.secrets.cloudflare.wrangler.SeedLocalSecretsStoreAction"
+                text="Seed Local Secrets Store…"
+                description="Give the Secrets Store bindings of this Wrangler file values in the local Secrets Store of wrangler dev, from the bound environment">
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
             <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
         </action>

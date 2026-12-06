@@ -24,8 +24,17 @@ class WranglerModel(val workers: List<Worker>, val bindings: List<StoreBinding>)
     /**
      * The Worker of the top level ([env] null) or of one environment: its script name (an environment without its own `name` is
      * `<name>-<env>`, as Wrangler names it), the `name` string where there is one, the required secret names, and the account.
+     * [declaresSecrets]: it has a `secrets` object of its own (not inherited by environments), with which `wrangler dev` reads
+     * the required names from the process environment too.
      */
-    class Worker(val env: String?, val script: String?, val nameItem: Item?, val required: List<Item>, val accountId: String?)
+    class Worker(
+        val env: String?,
+        val script: String?,
+        val nameItem: Item?,
+        val required: List<Item>,
+        val accountId: String?,
+        val declaresSecrets: Boolean = required.isNotEmpty(),
+    )
 
     /** One `{ binding, store_id, secret_name }` of `secrets_store_secrets`. */
     class StoreBinding(val env: String?, val binding: Item?, val storeId: Item?, val secretName: Item?, val accountId: String?)
@@ -46,6 +55,12 @@ class WranglerModel(val workers: List<Worker>, val bindings: List<StoreBinding>)
 
     /** The string [element] is (or is inside), when it is one EnvBridge understands. */
     fun hitAt(element: PsiElement): Hit? = hits.firstOrNull { PsiTreeUtil.isAncestor(it.item.element, element, false) }
+
+    /** The Worker of [env] (the top level for null, or for an environment the file doesn't define). */
+    fun worker(env: String?): Worker? = workers.firstOrNull { it.env == env } ?: workers.firstOrNull { it.env == null }
+
+    /** The Wrangler environments the file defines (null: the top level, always first). */
+    val environments: List<String?> get() = workers.map { it.env }
 
     companion object {
         val FILE_NAMES = setOf("wrangler.toml", "wrangler.json", "wrangler.jsonc")
@@ -72,14 +87,14 @@ class WranglerModel(val workers: List<Worker>, val bindings: List<StoreBinding>)
             val topName = root.string("name")
             val workers = mutableListOf<Worker>()
             val bindings = mutableListOf<StoreBinding>()
-            workers += Worker(null, topName?.value?.takeIf { it.isNotBlank() }, topName, required(root), topAccount)
+            workers += Worker(null, topName?.value?.takeIf { it.isNotBlank() }, topName, required(root), topAccount, root.entries["secrets"] is WNode.Obj)
             bindings += storeBindings(root, null, topAccount)
             (root.entries["env"] as? WNode.Obj)?.entries?.forEach { (env, node) ->
                 val obj = node as? WNode.Obj ?: return@forEach
                 val account = obj.string("account_id")?.value ?: topAccount
                 val name = obj.string("name")
                 val script = name?.value?.takeIf { it.isNotBlank() } ?: topName?.value?.takeIf { it.isNotBlank() }?.let { "$it-$env" }
-                workers += Worker(env, script, name, required(obj), account)
+                workers += Worker(env, script, name, required(obj), account, obj.entries["secrets"] is WNode.Obj)
                 bindings += storeBindings(obj, env, account)
             }
             return WranglerModel(workers, bindings)

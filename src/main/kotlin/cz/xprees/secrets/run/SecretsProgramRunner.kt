@@ -18,6 +18,7 @@ import com.intellij.openapi.progress.Task
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Key
 import cz.xprees.secrets.SecretsBundle
+import cz.xprees.secrets.cloudflare.wrangler.WranglerLaunch
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.resolve.EnvResolution
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
@@ -40,6 +41,9 @@ import java.util.WeakHashMap
  * them ([LaunchChecks]): a required key without a value stops the launch, sensitive values are masked in the console,
  * `@internal` keys are left out of the process and values that don't fit their `@type` are reported (the launch goes on), as are
  * keys a `.env` template next to the run's `.env` files lists as required that nothing provides.
+ *
+ * A launch of `wrangler dev` (or Vite with the Cloudflare plugin) is adjusted so Wrangler hands the values to the local Worker
+ * from the process environment ([WranglerLaunch]); nothing is written to disk.
  *
  * In the varlock compatibility mode it also claims configurations whose env files hold varlock values
  * ([EnvFileReferences.usesVarlock]) and resolves them ([VarlockLaunch]) after the references; a refused or unsupported function
@@ -83,6 +87,7 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
             private var prepared: EnvFileReferences.Prepared? = null
             private var plan: EnvResolution.Plan? = null
             private var result: EnvResolution.Result? = null
+            private var wrangler: WranglerLaunch.Target? = null
 
             override fun run(indicator: ProgressIndicator) {
                 indicator.isIndeterminate = true
@@ -94,6 +99,8 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
                 val plan = resolver.plan(files.envs).also { plan = it }
                 val resolved = resolver.resolve(plan, environment = override, variableEnvironments = files.variableEnvironments)
                 result = VarlockLaunch.resolve(environment.project, files, resolved, resolver, override ?: SecretBindingService.environmentOverride(configured))
+                // A local Worker (wrangler dev, Vite with the Cloudflare plugin): how Wrangler takes the values, read here off the EDT
+                wrangler = runCatching { WranglerLaunch.target(profile, configured) }.onFailure { if (it is com.intellij.openapi.progress.ProcessCanceledException) throw it }.getOrNull()
             }
 
             override fun onSuccess() {
@@ -114,9 +121,18 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
                 if (templateWarnings.isNotEmpty()) {
                     SecretsNotifications.launchWarnings(environment.project, profile.name, templateWarnings, "template.launch.missing.title")
                 }
-                val summary = listOfNotNull(resolved.summary(), templateWarnings.takeIf { it.isNotEmpty() }?.joinToString("; ", "EnvBridge: "))
-                    .joinToString("\n").ifEmpty { null }
-                launch(environment, copyWith(outcome.environment, files.detach), outcome.maskedValues, summary)
+                val injected = resolved.sources.filterValues { it !is EnvResolution.Source.Explicit }.keys.filter { it in outcome.environment }.toSet()
+                val local = WranglerLaunch.adjust(wrangler, outcome.environment, injected)
+                if (local.warnings.isNotEmpty()) {
+                    SecretsNotifications.launchWarnings(environment.project, profile.name, local.warnings, "wrangler.launch.title")
+                }
+                val summary = listOfNotNull(
+                    resolved.summary(),
+                    templateWarnings.takeIf { it.isNotEmpty() }?.joinToString("; ", "EnvBridge: "),
+                    local.note?.let { "EnvBridge: $it" },
+                    local.warnings.takeIf { it.isNotEmpty() }?.joinToString("; ", "EnvBridge: "),
+                ).joinToString("\n").ifEmpty { null }
+                launch(environment, copyWith(local.environment, files.detach), outcome.maskedValues, summary)
             }
 
             override fun onThrowable(error: Throwable) {
