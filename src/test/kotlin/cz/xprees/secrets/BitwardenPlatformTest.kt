@@ -3,6 +3,7 @@ package cz.xprees.secrets
 import com.google.gson.JsonParser
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import cz.xprees.secrets.bitwarden.BitwardenAuthMethods
+import cz.xprees.secrets.bitwarden.BitwardenKdfUpgrade
 import cz.xprees.secrets.bitwarden.BitwardenCrypto
 import cz.xprees.secrets.bitwarden.BitwardenGrammar
 import cz.xprees.secrets.bitwarden.BitwardenNative
@@ -37,9 +38,12 @@ class BitwardenPlatformTest : BasePlatformTestCase() {
     private lateinit var github: String
     private lateinit var shared: String
     private lateinit var keyed: String
+    private val defaultNotifier = BitwardenKdfUpgrade.notifier
 
     override fun setUp() {
         super.setUp()
+        // The mock's account is at 5,000 rounds: the weak-KDF notice has its own tests (BitwardenKdfUpgradePlatformTest)
+        BitwardenKdfUpgrade.notifier = { _, _, _ -> }
         mock = MockBitwarden()
         work = mock.addFolder("Work")
         prod = mock.addFolder("Work/Prod")
@@ -65,6 +69,8 @@ class BitwardenPlatformTest : BasePlatformTestCase() {
             }
             SecretsService.getInstance().invalidate()
             BitwardenNative.forgetMemory(null)
+            BitwardenKdfUpgrade.notifier = defaultNotifier
+            BitwardenKdfUpgrade.forget(null)
             mock.close()
         } finally {
             super.tearDown()

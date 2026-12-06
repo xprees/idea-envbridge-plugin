@@ -1501,6 +1501,38 @@ no history. This is also what `bw edit` does, so both backends leave the same hi
 (personal) or `POST /api/ciphers/create` with `collectionIds` (organization). A server "out of date" refusal becomes
 CONFIGURATION "changed in Bitwarden since it was read; refresh and try again". The in-memory vault is dropped after each write.
 
+### Weak KDF: offered upgrade (`BitwardenKdfUpgrade`, `BitwardenNative.upgradeKdf`)
+
+Bitwarden's default is PBKDF2 with 600,000 iterations since 2023; older accounts may still have 100,000 (or Vaultwarden's
+minimum). The native client never changes the KDF while signing in (the CLI does, hence its consent dialog below).
+
+- **Notice**: after a native sign-in (always) and on the first vault read of a connection in an IDE session (`loadVault`;
+  an index, a launch, the tool window), the KDF is read with prelogin (one unauthenticated request; a failure is ignored). If it
+  is PBKDF2 below 600,000, `SecretsNotifications.info` (a balloon, non-blocking) says "weaker password hashing (N rounds)" with
+  **Upgrade security…** and *Don't ask again for this connection*. The latter goes to
+  `SecretsAppSettings.bitwardenKdfNoticeOff` (connection IDs, not secret). An editor banner was considered; the concern is
+  the account, not a file, so a notification fits better.
+- **Upgrade** (a backgroundable task with `IdeSignInInteraction`): `confirm` with the effects (permanent 600,000 rounds, password
+  and vault unchanged, other devices logged out and sign in again with the same password), then `askPassword`. The master key
+  from the current KDF must unwrap the sync profile's `key` to exactly the session's user key (else "wrong password", nothing
+  sent). The new master key (600,000) wraps the SAME user key (type 2 with the stretched key); that wrapped key is decrypted
+  again locally and compared in constant time with the user key before anything is sent, so the user key can't be lost.
+- **Request**: `POST /api/accounts/kdf` with `{masterPasswordHash: <current hash>, authenticationData: {kdf, masterPasswordAuthenticationHash:
+  <new hash>, salt}, unlockData: {kdf, masterKeyWrappedUserKey, salt}}`, where `kdf` = `{kdfType: 0, iterations: 600000,
+  memory: null, parallelism: null}` and `salt` = the email trimmed and lowercased. This is the body of the official server's
+  `ChangeKdfRequestModel` (`AccountsController.PostKdf` → `ChangeKdfCommand`) and of Vaultwarden's `ChangeKdfData`
+  (`post_kdf`), which both check the current hash, the same KDF and salt in both parts, and the minimums. Both then end every
+  session (security stamp, logout push).
+- **Afterwards**: the stored session is removed and the connection signs in again by its method with the password already
+  given (`GivenPassword` answers the first password prompt with a copy; a two-step code or the SSO browser step may be asked
+  again). The password and the derived keys are wiped.
+- **Tests**: `BitwardenKdfUpgradePlatformTest` against `MockBitwarden` (which checks the body as Vaultwarden does): no KDF
+  change on sign-in, the notice after sign-in and once on first use, *Don't ask again*, no notice at 600,000, Cancel and a
+  wrong password send nothing, the body (old hash, new hash, same user key re-wrapped, same KDF and salt), signing in again
+  with the API key too. `BitwardenIntegrationTest`: a 100,000-round Vaultwarden account upgraded to 600,000, the vault
+  (personal, item-key and organization items) readable through the new session, and a fresh sign-in unwrapping the
+  original user key.
+
 ### Bitwarden CLI backend (`BitwardenCli`, methods `cli-password`, `cli-api-key`, `cli-sso`)
 
 For people who prefer Bitwarden's own client. The same `BitwardenBackend` interface, so the mapping, references and writes are
