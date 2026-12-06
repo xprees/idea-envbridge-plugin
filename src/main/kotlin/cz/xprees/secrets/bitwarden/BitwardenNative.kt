@@ -6,6 +6,7 @@ import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.openapi.diagnostic.logger
+import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.auth.CredentialVault
 import cz.xprees.secrets.core.auth.Jwt
 import cz.xprees.secrets.core.auth.TokenSet
@@ -68,7 +69,130 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
         }
         store(session)
         forgetMemory(connection.id)
+        // Never changes the KDF itself: a weak one is only pointed out, with an offer to upgrade (BitwardenKdfUpgrade)
+        BitwardenKdfUpgrade.check(connection, session.email, afterSignIn = true) { api.prelogin(session.email) }
         return session.email
+    }
+
+    /**
+     * Raises the account's PBKDF2 iterations to [BitwardenCrypto.Kdf.RECOMMENDED_PBKDF2_ITERATIONS], as the web vault's
+     * *Encryption key settings* do, after the user agreed ([SignInInteraction.confirm]) and entered the master password:
+     *
+     * 1. The master key from the password and the account's current KDF must unlock the account's wrapped user key as it is
+     *    now (the sync profile's `key`) to exactly the session's user key; otherwise nothing is sent ("wrong password").
+     * 2. The new master key (600,000 rounds) wraps that SAME user key; the new wrapped key is decrypted again locally and must
+     *    give the same 64 bytes before anything is sent, so the user key can't be lost.
+     * 3. `POST /api/accounts/kdf` with the current master password hash, the new authentication hash, the new wrapped key and
+     *    the KDF settings, as both the official server (`ChangeKdfRequestModel`) and Vaultwarden (`ChangeKdfData`) take it.
+     *    The server then signs every device out, this session too.
+     * 4. Signs in again by the connection's method, with the password already given (a two-step code or the SSO browser
+     *    step may be asked for again), and stores the new session.
+     *
+     * The password and every derived key are wiped. Returns the account.
+     */
+    fun upgradeKdf(interaction: SignInInteraction): String {
+        val current = session()
+        val email = current.email
+        val kdf = api.prelogin(email).validate()
+        if (!kdf.isWeak) throw SecretProviderException(Kind.CONFIGURATION, "The account already uses strong password hashing; nothing to upgrade")
+        val target = BitwardenCrypto.Kdf(BitwardenCrypto.KdfType.PBKDF2, BitwardenCrypto.Kdf.RECOMMENDED_PBKDF2_ITERATIONS)
+        val agreed = interaction.confirm(
+            SecretsBundle.message("bitwarden.kdf.upgrade.title"),
+            SecretsBundle.message("bitwarden.kdf.upgrade.message", email, kdf.iterations),
+            SecretsBundle.message("bitwarden.kdf.upgrade.ok"),
+        )
+        if (!agreed) throw SecretProviderException(Kind.CANCELLED, "The password hashing upgrade was cancelled; nothing was changed")
+        val password = askMasterPassword(interaction, email, retry = false)
+        try {
+            interaction.status("Checking the master password…")
+            val wrappedNow = authorized { api.get("/sync?excludeDomains=true", it, "Reading the account's key").obj("Sync") }
+                .objOrNull("profile")?.str("key") ?: throw SecretProviderException(Kind.SERVER, "Bitwarden's sync has no account key")
+            var oldKey: ByteArray? = null
+            var newKey: ByteArray? = null
+            try {
+                oldKey = BitwardenCrypto.masterKey(password, email, kdf)
+                val unlocked = try {
+                    BitwardenCrypto.decryptUserKey(wrappedNow, oldKey)
+                } catch (e: SecretProviderException) {
+                    throw SecretProviderException(Kind.AUTH_REQUIRED, "The master password is wrong; nothing was changed", e)
+                }
+                val same = sameKey(unlocked, current.userKey)
+                unlocked.wipe()
+                if (!same) throw SecretProviderException(Kind.AUTH_REQUIRED, "The account's key changed since this connection signed in; sign in again first. Nothing was changed")
+                val oldHash = BitwardenCrypto.masterPasswordHash(oldKey, password)
+                interaction.status("Deriving the new master key (600,000 rounds)…")
+                newKey = BitwardenCrypto.masterKey(password, email, target)
+                val newHash = BitwardenCrypto.masterPasswordHash(newKey, password)
+                val stretched = BitwardenCrypto.stretch(newKey)
+                val userKeyBytes = current.userKey.bytes()
+                val wrapped = try {
+                    BitwardenCrypto.encrypt(userKeyBytes, stretched)
+                } finally {
+                    userKeyBytes.fill(0)
+                    stretched.wipe()
+                }
+                // Never lose the user key: the new wrapped key must give back exactly the same key before it is sent
+                val check = BitwardenCrypto.decryptUserKey(wrapped, newKey)
+                val verified = sameKey(check, current.userKey)
+                check.wipe()
+                if (!verified) throw SecretProviderException(Kind.SERVER, "The re-encrypted vault key didn't verify; nothing was changed")
+                val salt = email.trim().lowercase()
+                fun kdfJson() = JsonObject().apply {
+                    addProperty("kdfType", target.type.id)
+                    addProperty("iterations", target.iterations)
+                    add("memory", JsonNull.INSTANCE)
+                    add("parallelism", JsonNull.INSTANCE)
+                }
+                val body = JsonObject().apply {
+                    addProperty("masterPasswordHash", oldHash)
+                    add("authenticationData", JsonObject().apply {
+                        add("kdf", kdfJson())
+                        addProperty("masterPasswordAuthenticationHash", newHash)
+                        addProperty("salt", salt)
+                    })
+                    add("unlockData", JsonObject().apply {
+                        add("kdf", kdfJson())
+                        addProperty("masterKeyWrappedUserKey", wrapped)
+                        addProperty("salt", salt)
+                    })
+                }
+                interaction.status("Upgrading the account's password hashing…")
+                authorized { api.post("/accounts/kdf", it, body, "Upgrading the password hashing") }
+            } finally {
+                BitwardenCrypto.wipe(oldKey, newKey)
+            }
+            // Every session of the account ended: sign in again, with the password just given
+            CredentialVault.remove(connection.id, CredentialVault.SLOT_SESSION)
+            cached = null
+            forgetMemory(connection.id)
+            interaction.status("Signing in again…")
+            return signIn(GivenPassword(interaction, password))
+        } finally {
+            password.fill('\u0000')
+        }
+    }
+
+    /** Whether two keys are the same 64 bytes (compared in constant time; the copies are wiped). */
+    private fun sameKey(a: SymmetricKey, b: SymmetricKey): Boolean {
+        val x = a.bytes()
+        val y = b.bytes()
+        return try {
+            java.security.MessageDigest.isEqual(x, y)
+        } finally {
+            x.fill(0)
+            y.fill(0)
+        }
+    }
+
+    /** [delegate], except that the first master password prompt is answered with a copy of [password] (wiped by its caller). */
+    private class GivenPassword(private val delegate: SignInInteraction, private val password: CharArray) : SignInInteraction by delegate {
+        private var used = false
+
+        override fun askPassword(title: String, prompt: String): CharArray? {
+            if (used) return delegate.askPassword(title, prompt)
+            used = true
+            return password.copyOf()
+        }
     }
 
     override fun signOut() {
@@ -76,6 +200,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
         CredentialVault.remove(connection.id, CredentialVault.SLOT_SESSION)
         cached = null
         forgetMemory(connection.id)
+        BitwardenKdfUpgrade.forget(connection.id)
     }
 
     override fun hasCredentials(): Boolean = CredentialVault.get(connection.id, CredentialVault.SLOT_SESSION) != null
@@ -425,6 +550,8 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
     override fun loadVault(): BwVault {
         val sync = authorized { api.get("/sync?excludeDomains=true", it, "Syncing the Bitwarden vault").obj("Sync") }
         val session = session()
+        // The first use of the connection in this IDE session: a weak KDF is pointed out once (never changed without asking)
+        BitwardenKdfUpgrade.check(connection, session.email, afterSignIn = false) { api.prelogin(session.email) }
         val problems = mutableListOf<String>()
         val profile = sync.objOrNull("profile") ?: throw SecretProviderException(Kind.SERVER, "Bitwarden's sync has no profile")
 

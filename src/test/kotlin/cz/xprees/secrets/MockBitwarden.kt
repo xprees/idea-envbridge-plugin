@@ -36,8 +36,12 @@ import java.util.concurrent.atomic.AtomicLong
 class MockBitwarden(
     val email: String = "dev@example.com",
     val password: String = "correct horse battery staple",
-    val kdfIterations: Int = 5_000,
+    kdfIterations: Int = 5_000,
 ) : AutoCloseable {
+    /** The account's PBKDF2 iterations (changed by `POST /api/accounts/kdf`). */
+    @Volatile var kdfIterations: Int = kdfIterations
+        private set
+
     data class Request(val method: String, val path: String, val query: String?, val authorization: String?, val body: String) {
         val form: Map<String, String> get() = body.split('&').filter { '=' in it }.associate {
             URLDecoder.decode(it.substringBefore('='), StandardCharsets.UTF_8) to URLDecoder.decode(it.substringAfter('='), StandardCharsets.UTF_8)
@@ -51,8 +55,13 @@ class MockBitwarden(
     val userKey: SymmetricKey = SymmetricKey.generate()
     val orgKey: SymmetricKey = SymmetricKey.generate()
     private val masterKey = BitwardenCrypto.masterKey(password.toCharArray(), email, BitwardenCrypto.Kdf(BitwardenCrypto.KdfType.PBKDF2, kdfIterations))
-    val masterPasswordHash = BitwardenCrypto.masterPasswordHash(masterKey, password.toCharArray())
-    private val protectedUserKey = BitwardenCrypto.encrypt(userKey.bytes(), BitwardenCrypto.stretch(masterKey))
+    @Volatile var masterPasswordHash = BitwardenCrypto.masterPasswordHash(masterKey, password.toCharArray())
+        private set
+    @Volatile var protectedUserKey = BitwardenCrypto.encrypt(userKey.bytes(), BitwardenCrypto.stretch(masterKey))
+        private set
+
+    /** The bodies of the KDF changes accepted (`POST /api/accounts/kdf`). */
+    val kdfChanges = CopyOnWriteArrayList<JsonObject>()
     private val rsa = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     private val protectedPrivateKey = BitwardenCrypto.encrypt(rsa.private.encoded, userKey)
     private val protectedOrgKey = BitwardenCrypto.rsaEncrypt(orgKey.bytes(), rsa.public.encoded)
@@ -78,7 +87,7 @@ class MockBitwarden(
     @Volatile var preloginIterations = kdfIterations
 
     val accessTokens: MutableMap<String, Long> = ConcurrentHashMap()
-    private val refreshTokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    val refreshTokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val ssoCodes = ConcurrentHashMap<String, String>()
     val syncs = AtomicInteger()
     private val revision = AtomicLong(1_700_000_000_000)
@@ -380,6 +389,7 @@ class MockBitwarden(
         val path = request.path.removePrefix("/api")
         when {
             request.method == "GET" && path == "/accounts/revision-date" -> respond(exchange, 200, revision.get().toString())
+            request.method == "POST" && path == "/accounts/kdf" -> changeKdf(exchange, JsonParser.parseString(request.body).asJsonObject)
             request.method == "GET" && path == "/sync" -> {
                 syncs.incrementAndGet()
                 val o = JsonObject().apply {
@@ -450,6 +460,31 @@ class MockBitwarden(
             }
             else -> respond(exchange, 404, error("", "Not found"))
         }
+    }
+
+    /**
+     * `POST /api/accounts/kdf` as Vaultwarden checks it (`post_kdf`): the current master password hash, the same KDF and the
+     * account's salt in both parts, at least 100,000 PBKDF2 iterations. Then the new hash and wrapped key replace the old ones
+     * and every session ends (Vaultwarden resets the security stamp).
+     */
+    private fun changeKdf(exchange: HttpExchange, o: JsonObject) {
+        val auth = o.getAsJsonObject("authenticationData")
+        val unlock = o.getAsJsonObject("unlockData")
+        if (o.get("masterPasswordHash")?.asString != masterPasswordHash) return respond(exchange, 400, """{"message":"Invalid password"}""")
+        if (auth == null || unlock == null || auth.get("kdf") != unlock.get("kdf")) return respond(exchange, 400, """{"message":"KDF settings must be equal for authentication and unlock"}""")
+        val salt = email.trim().lowercase()
+        if (auth.get("salt")?.asString != salt || unlock.get("salt")?.asString != salt) return respond(exchange, 400, """{"message":"Invalid master password salt"}""")
+        val kdf = unlock.getAsJsonObject("kdf")
+        val iterations = kdf.get("iterations").asInt
+        if (kdf.get("kdfType").asInt != 0 || iterations < 100_000) return respond(exchange, 400, """{"message":"PBKDF2 KDF iterations must be at least 100000."}""")
+        kdfChanges += o
+        masterPasswordHash = auth.get("masterPasswordAuthenticationHash").asString
+        protectedUserKey = unlock.get("masterKeyWrappedUserKey").asString
+        kdfIterations = iterations
+        preloginIterations = iterations
+        accessTokens.clear()
+        refreshTokens.clear()
+        respond(exchange, 200, "")
     }
 
     private fun error(error: String, message: String) =

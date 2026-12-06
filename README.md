@@ -470,7 +470,16 @@ server with its own certificate authority, start the IDE with `NODE_EXTRA_CA_CER
 (the built-in client checks the vault's revision date instead). **Password hashing**: when an account still uses fewer than
 600,000 PBKDF2 rounds (older accounts), `bw` permanently raises it to 600,000 while signing in. Your master password and vault
 stay the same, but your other devices are logged out and sign in again with the same password. EnvBridge reads the account's
-settings first and asks before letting `bw` do that (Cancel stops the sign-in); the built-in methods never change them.
+settings first and asks before letting `bw` do that (Cancel stops the sign-in); the built-in methods never change them on their
+own.
+
+**Upgrading weak password hashing** (built-in methods): EnvBridge never changes an account's password hashing by itself. When an
+account uses fewer than 600,000 PBKDF2 rounds, a notification after signing in, and the first time a connection is used in an
+IDE session, says "weaker password hashing (N rounds)" and offers **Upgrade security…** and *Don't ask again for this connection*
+(remembered in the settings). The upgrade does what the web vault's *Encryption key settings* do: it explains the effects (the
+master password and the vault stay the same; other devices are logged out and sign in again with the same password) and asks
+to confirm, asks for the master password, derives the new master key with 600,000 rounds, re-encrypts the same vault key with
+it, checks locally that the result decrypts to the same key, sends it to the server, and signs in again.
 
 **Writing** (tool window *New Secret… / Edit Secret… / Move… / Delete…*, `.env` *Extract value to …*; off with *Read-only*):
 

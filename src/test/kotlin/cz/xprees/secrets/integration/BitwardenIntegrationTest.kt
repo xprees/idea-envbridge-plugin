@@ -6,6 +6,8 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import cz.xprees.secrets.bitwarden.BitwardenAuthMethods
+import cz.xprees.secrets.bitwarden.BitwardenClient
+import cz.xprees.secrets.bitwarden.BitwardenKdfUpgrade
 import cz.xprees.secrets.bitwarden.BitwardenCrypto
 import cz.xprees.secrets.bitwarden.BitwardenNative
 import cz.xprees.secrets.bitwarden.BitwardenProvider
@@ -47,9 +49,19 @@ import java.util.UUID
 class BitwardenIntegrationTest : BasePlatformTestCase() {
     private val baseUrl get() = IntegrationEnv.require("ENVBRIDGE_IT_VAULTWARDEN_URL")
     private val connections = mutableListOf<SecretConnection>()
+    private val notices = mutableListOf<Int>()
+    private val defaultNotifier = BitwardenKdfUpgrade.notifier
+
+    override fun setUp() {
+        super.setUp()
+        BitwardenKdfUpgrade.notifier = { _, _, kdf -> notices += kdf.iterations }
+        BitwardenKdfUpgrade.forget(null)
+    }
 
     override fun tearDown() {
         try {
+            BitwardenKdfUpgrade.notifier = defaultNotifier
+            BitwardenKdfUpgrade.forget(null)
             connections.forEach { CredentialVault.removeAll(it.id, listOf(BitwardenAuthMethods.OPTION_CLIENT_ID, BitwardenAuthMethods.OPTION_CLIENT_SECRET)) }
             SecretsAppSettings.getInstance().setConnections(emptyList())
             SecretsAppSettings.getInstance().state.readOnly = false
@@ -254,6 +266,7 @@ class BitwardenIntegrationTest : BasePlatformTestCase() {
         override fun isCancelled() = false
         override fun askPassword(title: String, prompt: String): CharArray = account.password.toCharArray().also { handedOut += it }
         override fun askText(title: String, prompt: String): String? = code(prompt)
+        override fun confirm(title: String, message: String, confirmText: String): Boolean = true
     }
 
     private fun scope(path: String, recursive: Boolean = false) = SecretScope(BitwardenProvider.PROJECT, BitwardenProvider.ENVIRONMENT, path, recursive)
@@ -408,6 +421,35 @@ class BitwardenIntegrationTest : BasePlatformTestCase() {
         // Without a code (no one to ask): a clear failure
         assertThatThrownBy { SecretsService.getInstance().client(connection(account)).signIn(Interaction(account)) }
             .matches { (it as SecretProviderException).kind == Kind.CANCELLED }.hasMessageContaining("two-step login code")
+    }
+
+    fun `test the offered KDF upgrade raises 100,000 rounds to 600,000 and keeps the vault readable`() {
+        val (fixture, connection) = populated()
+        // The native sign-in left the account as it was and pointed it out
+        assertThat(notices).containsExactly(KDF_ITERATIONS)
+        fun iterations() = api.json("POST", "/identity/accounts/prelogin", JsonObject().apply { addProperty("email", fixture.account.email) }).get("kdfIterations").asInt
+        assertThat(iterations()).isEqualTo(KDF_ITERATIONS)
+
+        val client = SecretsService.getInstance().client(connection) as BitwardenClient
+        val interaction = Interaction(fixture.account)
+        assertThat(client.upgradeKdf(interaction)).isEqualTo(fixture.account.email)
+        assertThat(iterations()).isEqualTo(600_000)
+        assertThat(interaction.handedOut).hasSize(1).allMatch { a -> a.all { it == '\u0000' } }
+
+        // The same vault through the new session: personal, item-key and organization items intact
+        BitwardenNative.forgetMemory(null)
+        SecretsService.getInstance().invalidate()
+        assertThat(values(connection, "/Work/Database")).containsEntry("password", "db-pass").containsEntry("API_KEY", "k-123")
+        assertThat(values(connection, "/Work/Prod/Keyed")).containsEntry("SECRET", "item-key-secret")
+        assertThat(values(connection, "/Engineering/Shared DB")).containsEntry("TOKEN", "org-token")
+        // A new native sign-in derives the 600,000-round master key, which unwraps the user key the account was made with
+        val fresh = connection(fixture.account)
+        notices.clear()
+        assertThat(SecretsService.getInstance().client(fresh).signIn(Interaction(fixture.account))).isEqualTo(fixture.account.email)
+        assertThat(notices).isEmpty()
+        assertThat(values(fresh, "/Work/Database")).containsEntry("password", "db-pass")
+        val stored = TokenSet.fromJson(CredentialVault.get(fresh.id, CredentialVault.SLOT_SESSION)!!)!!
+        assertThat(BitwardenCrypto.unb64(stored.extra.getValue(BitwardenNative.EXTRA_USER_KEY))).isEqualTo(fixture.account.userKey.bytes())
     }
 
     fun `test a wrong master password`() {

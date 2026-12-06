@@ -61,6 +61,12 @@ class SecretsAppSettings : SimplePersistentStateComponent<SecretsAppSettings.App
          * through EnvBridge connections (see `run/VarlockLaunch`); `exec(…)` and plugins are never run.
          */
         var varlockCompatibility by property(false)
+
+        /**
+         * Bitwarden connections (IDs) whose weak-KDF notice the user turned off (*Don't ask again for this connection*). Not
+         * secret: only which connections not to remind.
+         */
+        var bitwardenKdfNoticeOff by list<String>()
     }
 
     class ConnectionState : BaseState() {

@@ -255,6 +255,17 @@ class BitwardenClient(private val connection: SecretConnection, backendOverride:
 
     override fun hasCredentials(): Boolean = backend.hasCredentials()
 
+    /** Raises a weak KDF to 600,000 PBKDF2 rounds and signs in again ([BitwardenNative.upgradeKdf]); native methods only. */
+    fun upgradeKdf(interaction: SignInInteraction): String {
+        val native = backend as? BitwardenNative
+            ?: throw SecretProviderException(Kind.CONFIGURATION, "The password hashing upgrade is offered for the built-in sign-in methods only")
+        try {
+            return native.upgradeKdf(interaction)
+        } finally {
+            BitwardenVaultMemory.forget(connection.id)
+        }
+    }
+
     /**
      * The decrypted vault, synced once and shared ([BitwardenVaultMemory]): reused for a few seconds (a launch resolving many
      * references), and after that, for [fresh] reads, as long as the vault's revision date is unchanged; other reads take it
