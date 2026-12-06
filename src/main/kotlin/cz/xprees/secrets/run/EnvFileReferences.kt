@@ -190,7 +190,8 @@ object EnvFileReferences {
         return runCatching { DotenvTools.detect(command, configured) }.getOrNull()
     }
 
-    private fun dotenvDirectory(profile: RunProfile): Path? {
+    /** The directory whose `.env` files the program of [profile] reads by itself ([EnvPatcher.dotenvDirectory]), or null. */
+    fun dotenvDirectory(profile: RunProfile): Path? {
         if (profile !is RunConfiguration) return null
         val (patcher, _) = EnvPatcher.find(profile) ?: return null
         return runCatching { patcher.dotenvDirectory(profile) }.getOrNull()?.let { expand(profile, it) }

@@ -92,8 +92,11 @@ object DotEnvTemplateFiles {
         return file!! to references.keys.toList()
     }
 
-    /** Writes [content] to [file]; when only appending to [before], inserts the new end so the rest of the document is untouched. */
-    private fun write(file: VirtualFile, before: String?, content: String) {
+    /**
+     * Writes [content] to [file]; when only appending to [before], inserts the new end so the rest of the document is untouched.
+     * Goes through the document (undo, local history): only for text without secret values. Call in a write command.
+     */
+    internal fun write(file: VirtualFile, before: String?, content: String) {
         val document = FileDocumentManager.getInstance().getDocument(file)
         if (document == null) {
             // No document (too large, or not a text file type): write the bytes

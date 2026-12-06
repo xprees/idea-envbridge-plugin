@@ -15,6 +15,7 @@ import com.google.gson.JsonParser
  * | Nuxt (`nuxt` / `nuxi …`) | – | the `--dotenv <file>`, else `.env` |
  * | Create React App (`react-scripts start` → development, `build` → production, `test` → test) | NODE_ENV | as Next.js |
  * | dotenv-flow (`node -r dotenv-flow/config …`, or a `node` script of a package that depends on `dotenv-flow`) | `NODE_ENV` | `.env.defaults`, `.env`, `.env.local` (not in test), `.env.[NODE_ENV]`, `.env.[NODE_ENV].local` |
+ * | Wrangler (`wrangler dev`, `wrangler pages dev`; `--env x` / `-e x`, else `CLOUDFLARE_ENV`) | the Cloudflare environment | `.env`, `.env.local`, `.env.[env]`, `.env.[env].local`, only while no `.dev.vars` / `.dev.vars.[env]` exists (then Wrangler reads that file alone, see `WranglerLaunch`) |
  *
  * `NODE_ENV` comes from the run configuration's variables or an assignment in the command (`NODE_ENV=test`, `cross-env
  * NODE_ENV=test`). An unrecognised command gives null: the caller keeps its default (`.env`, `.env.local`).
@@ -26,10 +27,14 @@ object DotenvTools {
         NUXT("Nuxt"),
         CREATE_REACT_APP("Create React App"),
         DOTENV_FLOW("dotenv-flow"),
+        WRANGLER("Wrangler"),
     }
 
-    /** A recognised tool, its mode (null when it has none) and the files it loads, relative to its directory, lowest precedence first. */
-    data class Detected(val tool: Tool, val mode: String?, val files: List<String>)
+    /**
+     * A recognised tool, its mode (null when it has none) and the files it loads, relative to its directory, lowest precedence
+     * first. [config]: a configuration file named on the command line (Wrangler's `--config` / `-c`), as written.
+     */
+    data class Detected(val tool: Tool, val mode: String?, val files: List<String>, val config: String? = null)
 
     /** A command to analyse: [command] as a shell would run it and, for npm scripts, the package's `package.json` text. */
     data class Command(val command: String, val packageJson: String? = null)
@@ -76,7 +81,8 @@ object DotenvTools {
         scripts.entrySet().filter { it.value.isJsonPrimitive }.associate { it.key to it.value.asString }
     }.getOrDefault(emptyMap())
 
-    private fun dependsOn(packageJson: String, name: String): Boolean = runCatching {
+    /** Whether [packageJson] lists [name] among its dependencies (any kind). */
+    fun dependsOn(packageJson: String, name: String): Boolean = runCatching {
         val json = JsonParser.parseString(packageJson).asJsonObject
         listOf("dependencies", "devDependencies", "optionalDependencies").any { (json.get(it) as? JsonObject)?.has(name) == true }
     }.getOrDefault(false)
@@ -168,6 +174,14 @@ object DotenvTools {
             }
             Tool.NUXT -> Detected(tool, null, listOf(option(args, "--dotenv")?.takeIf { it.isNotBlank() } ?: ".env"))
             Tool.DOTENV_FLOW -> dotenvFlow(env)
+            Tool.WRANGLER -> {
+                // wrangler dev, wrangler pages dev: the local dev server, which reads .dev.vars / .env (other commands don't)
+                val dev = subcommand == "dev" || (subcommand == "pages" && args.getOrNull(1) == "dev")
+                if (!dev) return null
+                val mode = (option(args, "--env", "-e") ?: env["CLOUDFLARE_ENV"])?.takeIf { SAFE_MODE.matches(it) }
+                val files = listOfNotNull(".env", ".env.local", mode?.let { ".env.$it" }, mode?.let { ".env.$it.local" })
+                Detected(tool, mode, files, option(args, "--config", "-c")?.takeIf { it.isNotBlank() })
+            }
         }
     }
 
@@ -204,6 +218,7 @@ object DotenvTools {
             "next" -> Tool.NEXT
             "nuxt", "nuxi" -> Tool.NUXT
             "react-scripts" -> Tool.CREATE_REACT_APP
+            "wrangler" -> Tool.WRANGLER
             else -> null
         }
     }

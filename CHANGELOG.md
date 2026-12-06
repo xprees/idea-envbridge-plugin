@@ -25,6 +25,15 @@
   isn't set on the Worker, with *Create secret in Cloudflare…* and *Sync to Cloudflare…* quick-fixes; Ctrl+click selects the store,
   Worker or secret in the Secrets tool window, and a gutter icon on the Worker's `name` shows how many secrets it has. Quiet without
   a Cloudflare connection; names only, listed in the background, never a request for what the file says
+- **Local development with Wrangler.** `wrangler dev`, `wrangler pages dev` and Vite with `@cloudflare/vite-plugin` launched
+  from a run configuration get your secret manager's values through their process environment, nothing written to disk
+  (`CLOUDFLARE_INCLUDE_PROCESS_ENV=true` is added in memory when the Worker declares no `secrets`; a `.dev.vars` file that would
+  shut them out is warned about); references in the `.env` files Wrangler reads are resolved at launch. *Fill .dev.vars from
+  Secret Manager…* compares `secrets.required` with the file and writes references into `.env.<env>` (preferred) or plain values
+  into `.dev.vars.<env>` (confirmed, production guard, owner-only file, `.gitignore` entry offered); names already there are only
+  overwritten when ticked. *Seed Local Secrets Store…* runs the project's `wrangler secrets-store secret create` locally with each
+  value on stdin. An inspection marks `secrets.required` names a `.dev.vars` file lacks, with the fill as quick-fix. Values never
+  appear in logs, command lines or notifications
 - **Bitwarden and Vaultwarden.** A new secret manager: `bw://Work/Database/password` reads a value of a vault item, from a
   folder or collection (nested ones as more segments; names or IDs), an item and a field: `username`, `password`, `totp` (the
   current code, computed from the stored key; `otpauth://` keys too), `uri`, `notes` or a custom field (text, hidden, boolean).
