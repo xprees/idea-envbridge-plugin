@@ -20,13 +20,13 @@ import cz.xprees.secrets.core.model.SecretEntry
 import cz.xprees.secrets.core.model.SecretOrigin
 import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.model.SecretValue
+import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.provider.WriteOutcome
 import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.core.resolve.ProdGuard
 import cz.xprees.secrets.core.resolve.SecretsService
 import cz.xprees.secrets.run.SecretsNotifications
-import cz.xprees.secrets.onepassword.OnePasswordProvider
 import java.util.Arrays
 import javax.swing.JComponent
 import javax.swing.event.DocumentEvent
@@ -131,8 +131,8 @@ class EditSecretDialog(
     override fun doValidate(): ValidationInfo? {
         metadataFields.validate()?.let { return it }
         val key = newKey() ?: return null
-        // 1Password field labels may contain spaces ("api key"); keys elsewhere are variable-like names
-        val spacesAllowed = connection.providerId == OnePasswordProvider.ID
+        // 1Password and Bitwarden field names may contain spaces ("api key"); keys elsewhere are variable-like names
+        val spacesAllowed = SecretProvider.byId(connection.providerId)?.referenceGrammar?.allowsSpaces == true
         return when {
             key.isEmpty() -> ValidationInfo(SecretsBundle.message("edit.secret.key.empty"), keyField)
             !spacesAllowed && key.any { it.isWhitespace() } -> ValidationInfo(SecretsBundle.message("edit.secret.key.whitespace"), keyField)

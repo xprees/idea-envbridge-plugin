@@ -17,6 +17,7 @@ import cz.xprees.secrets.SecretsIcons
 import cz.xprees.secrets.core.model.SecretOrigin
 import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.reference.ReferenceCompletion
+import cz.xprees.secrets.core.reference.ReferenceGrammar
 import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.resolve.EnvReferences
 import cz.xprees.secrets.core.resolve.KeysIndex
@@ -116,6 +117,9 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
                                 .withTypeText(snapshot.connectionName, true),
                         )
                     }
+                if (context.alsoKeys && folders === snapshot.folders.keys) {
+                    snapshot.keysOf(parent).values.forEach { info -> matching.addElement(referenceKeyElement(grammar, info, snapshot.boundEnvironment)) }
+                }
             }
             is ReferenceCompletion.Key -> {
                 var environment = snapshot.boundEnvironment
@@ -132,19 +136,19 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
                 } else {
                     context.folder?.let(snapshot::keysOf) ?: snapshot.boundKeys
                 }
-                for (info in keys.values) {
-                    matching.addElement(
-                        LookupElementBuilder.create(grammar.formatSegment(info.key))
-                            .withLookupString(info.key)
-                            .withPresentableText(info.key)
-                            .withIcon(SecretsIcons.PROVIDER)
-                            .withTailText("  ${info.path}" + (info.comment.lines().firstOrNull()?.takeIf { it.isNotBlank() }?.let { "  $it" } ?: ""), true)
-                            .withTypeText(SecretsBundle.message("completion.type", environment), true),
-                    )
-                }
+                for (info in keys.values) matching.addElement(referenceKeyElement(grammar, info, environment))
             }
         }
     }
+
+    /** A key inside a reference, as the grammar writes it, with its folder and comment shown. */
+    private fun referenceKeyElement(grammar: ReferenceGrammar, info: KeysIndex.KeyInfo, environment: String) =
+        LookupElementBuilder.create(grammar.formatSegment(info.key))
+            .withLookupString(info.key)
+            .withPresentableText(info.key)
+            .withIcon(SecretsIcons.PROVIDER)
+            .withTailText("  ${info.path}" + (info.comment.lines().firstOrNull()?.takeIf { it.isNotBlank() }?.let { "  $it" } ?: ""), true)
+            .withTypeText(SecretsBundle.message("completion.type", environment), true)
 
     /**
      * The folders the index knows (the bound environment's, and the root of every other indexed environment) as full paths of

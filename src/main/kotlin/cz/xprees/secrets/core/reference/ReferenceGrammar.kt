@@ -57,8 +57,11 @@ sealed class ReferenceCompletion {
     /** A project as references write it (a 1Password vault, a Vault mount). */
     data class Project(override val prefix: String) : ReferenceCompletion()
 
-    /** A folder segment directly below [parent] of [project] (null: the bound project). */
-    data class Folder(override val prefix: String, val project: String?, val parent: String) : ReferenceCompletion()
+    /**
+     * A folder segment directly below [parent] of [project] (null: the bound project); with [alsoKeys], also the keys of
+     * [parent] itself (Bitwarden: a path segment may be a folder or an item).
+     */
+    data class Folder(override val prefix: String, val project: String?, val parent: String, val alsoKeys: Boolean = false) : ReferenceCompletion()
 
     /** A key of [folder] of [project] (null: the bound project); a null [folder] is what a reference without a folder reads. */
     data class Key(override val prefix: String, val project: String?, val folder: String?) : ReferenceCompletion()

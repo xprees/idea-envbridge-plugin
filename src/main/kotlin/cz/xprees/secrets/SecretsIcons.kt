@@ -8,6 +8,10 @@ object SecretsIcons {
     @JvmField
     val PROVIDER: Icon = IconLoader.getIcon("/icons/secrets.svg", SecretsIcons::class.java)
 
+    /** Bitwarden connections: a plain shield of the plugin's own (deliberately not Bitwarden's logo). */
+    @JvmField
+    val BITWARDEN: Icon = IconLoader.getIcon("/icons/bitwarden.svg", SecretsIcons::class.java)
+
     @JvmField
     val TOOL_WINDOW: Icon = IconLoader.getIcon("/icons/secretsToolWindow.svg", SecretsIcons::class.java)
 }

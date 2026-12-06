@@ -260,7 +260,7 @@ tasks.register("resolveTestDependencies") {
     doLast { }
 }
 
-// `integrationTest`: the tests against real Vault, OpenBao and Infisical servers. Start them first:
+// `integrationTest`: the tests against real Vault, OpenBao, Infisical, LocalStack and Vaultwarden servers. Start them first:
 //   scripts/integration/start.sh && ./gradlew integrationTest
 tasks.register("integrationTest") {
     group = "verification"

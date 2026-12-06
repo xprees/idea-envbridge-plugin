@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts throwaway Vault, OpenBao, Infisical and LocalStack (AWS Secrets Manager) servers in Docker for the integration
-# tests, then seeds them
+# Starts throwaway Vault, OpenBao, Infisical, LocalStack (AWS Secrets Manager) and Vaultwarden (Bitwarden) servers in Docker
+# for the integration tests, then seeds them
 # (scripts/integration/setup.sh). Stop and remove them with scripts/integration/stop.sh.
 #
 #   scripts/integration/start.sh && ./gradlew integrationTest
@@ -13,6 +13,8 @@ OPENBAO_IMAGE=${OPENBAO_IMAGE:-openbao/openbao:2.7.3}
 INFISICAL_IMAGE=${INFISICAL_IMAGE:-infisical/infisical:v0.167.17}
 # The last community release of the 4.x line; later LocalStack images need an account's auth token
 LOCALSTACK_IMAGE=${LOCALSTACK_IMAGE:-localstack/localstack:4.14.0}
+# A Bitwarden-compatible server; the tests register their own user (sign-ups are open on this throwaway instance)
+VAULTWARDEN_IMAGE=${VAULTWARDEN_IMAGE:-vaultwarden/server:1.37.5}
 
 scripts/integration/stop.sh >/dev/null 2>&1 || true
 
@@ -36,5 +38,11 @@ docker run -d --name envbridge-it-infisical --network envbridge-it -p 127.0.0.1:
 # AWS Secrets Manager only; LocalStack doesn't check signatures (the unit tests' mock does)
 docker run -d --name envbridge-it-localstack -p 127.0.0.1:4566:4566 \
   -e SERVICES=secretsmanager -e EAGER_SERVICE_LOADING=1 "$LOCALSTACK_IMAGE" >/dev/null
+
+# Bitwarden-compatible API; plain HTTP is accepted for loopback addresses. The tests register and sign in many times: the rate limits are lifted
+docker run -d --name envbridge-it-vaultwarden -p 127.0.0.1:8180:80 \
+  -e SIGNUPS_ALLOWED=true -e SIGNUPS_VERIFY=false -e I_REALLY_WANT_VOLATILE_STORAGE=true -e DOMAIN=http://127.0.0.1:8180 \
+  -e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 -e UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 -e UNAUTHENTICATED_RATELIMIT_SECONDS=1 \
+  "$VAULTWARDEN_IMAGE" >/dev/null
 
 scripts/integration/setup.sh

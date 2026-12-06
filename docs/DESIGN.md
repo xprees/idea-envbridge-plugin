@@ -1388,6 +1388,158 @@ belongs to no signed-in account, and its address is not 1Password's web app).
 - A whole item is sent back on every write, values of all its fields included (to the same `op` / Connect server it was read
   from, which already holds them).
 
+## Sixth provider: Bitwarden and Vaultwarden
+
+Bitwarden is the password manager many developers already have (often through their employer's organization), and Vaultwarden
+is the server people self-host for it. Unlike 1Password, Bitwarden's server never sees plaintext: the vault is encrypted by
+the clients. EnvBridge therefore implements the client side itself (`bitwarden/BitwardenCrypto`, `BitwardenNative`) instead of
+depending on a CLI, so it works without `bw` installed and syncs the vault once per launch rather than once per value.
+
+**Scope:** reading, injecting and writing at parity with the other providers. `supportsWrites` is true, behind *Read-only*.
+
+### Model mapping
+
+| EnvBridge | Bitwarden |
+|---|---|
+| Project | The whole vault: one project, `vault` (`BitwardenProvider.PROJECT`), named after the account |
+| Environment | None in Bitwarden: one, `default` (`switchesEnvironments = false`) |
+| Folder | A personal folder or an organization collection by its full name (Bitwarden nests by `/` in names: `Work/Prod`), or by ID when the name is shared; then an item inside it: `/<container…>/<item>` (`/<item>` for an item in no folder and no collection; any item also as `/<item ID>`) |
+| Secret (key = value) | The item's built-in values `username`, `password`, `totp` (the current code), `uri` (the first URI), `notes`, then custom fields by name |
+
+`BitwardenTree` builds this from one decrypted `BwVault`. Containers are folders plus collections; an item's placements are
+its folder and each of its collections (folders before collections, names before IDs), so an organization item in two
+collections is listed under both. Aliases (`SecretFolder.aliases`) map an item's ID path to its named path, so the keys index
+and the editor accept either. Items whose names clash within a container are listed by ID.
+
+Entries (`BitwardenTree.entries`): built-ins first (login items only; empty ones skipped), the TOTP code computed per RFC 6238
+(`BitwardenTotp`: base32 seeds, `otpauth://` URIs with `algorithm`, `digits` and `period`, `steam://` seeds), the notes also as
+every entry's comment, then custom fields: text, hidden and boolean. Linked fields are skipped (they point at a built-in), as
+are blank names; a custom field that shadows a built-in or another field's name is left out of listings, and a reference to it
+fails as ambiguous. When an organization hides passwords from the user (`viewPassword = false`), values are marked `valueHidden`
+(masked, no reveal or copy in the tool window), as the Bitwarden clients do; launches still get them, as autofill does.
+
+### References
+
+`bw://[folder-or-collection/…/]item/field`, `bw://…/item/*` (every value of an item), `bw://…/**` and `bw://**` (recursive),
+`?connection=`. The last segment is the field, the one before it the item, the rest the container's full name (nested names
+are more segments; a segment with an encoded `/` is refused: use the ID). Names or IDs everywhere. A name is matched exactly
+first, then ignoring case (`namesIgnoreCase`). A name matching several candidates is a CONFIGURATION error that lists them by
+name and ID (never values) and says to use the ID. Names keep their spaces (`allowsSpaces`), so the editor recognizes them like
+1Password's when quoted or as a whole `KEY=` value. The project is always `vault`, so references don't depend on the binding;
+*This Project › Folder* only chooses what the keys index reads and where the tool window opens.
+
+### Protocol (the documented Bitwarden server API; Vaultwarden implements the same)
+
+- **URLs** (`BitwardenUrls`): the US and EU clouds have separate hosts (`identity.bitwarden.com` / `api.bitwarden.com`,
+  likewise `.eu`); a self-hosted server or Vaultwarden serves `<base>/identity` and `<base>/api`. As for every other client: no
+  redirects, the IDE's proxy and certificates, `https://` except loopback.
+- **Device**: token requests carry `deviceType` (Linux / macOS / Windows CLI, 23–25, so the server treats EnvBridge as a CLI
+  client), `deviceIdentifier` (a UUID derived from the connection ID, stable across restarts so new-device emails aren't sent
+  every time), `deviceName` `EnvBridge`, and the `Bitwarden-Client-Name` / `-Version` and `Device-Type` headers.
+- **Prelogin** `POST /identity/accounts/prelogin/password` (falling back to `/accounts/prelogin` on older servers) gives the KDF.
+  Its parameters are bounded before use (PBKDF2-SHA256 5,000–2,000,000 iterations; Argon2id 2–10 iterations, 16–1024 MiB,
+  1–16 lanes, through the platform's Bouncy Castle), so a hostile server can't make EnvBridge derive with trivial settings.
+- **Keys**: master key = KDF(password, trimmed lowercased email); master password hash = PBKDF2(master key, password, 1); the
+  stretched master key (HKDF-Expand `enc` / `mac`) decrypts the protected user key (64 bytes: 32 encryption + 32 MAC). The user
+  key decrypts the RSA private key (PKCS#8), which decrypts each organization key (RSA-OAEP, EncString types 3 and 4). A
+  cipher's own `key` (item key), when present, is decrypted with the user or organization key and decrypts that cipher.
+- **EncStrings**: only type 2 (AES-256-CBC + HMAC-SHA256) is decrypted, and only after the HMAC over IV‖data is checked with
+  `MessageDigest.isEqual` (constant time). Type 0 (AES-CBC without a MAC) and every other or unknown type are refused with a
+  message naming the type, as is a malformed string (lengths, base64). Writes always produce type 2 with a fresh IV.
+- **Token** `POST /identity/connect/token`: the `password` grant (with the `Auth-Email` header), `client_credentials`
+  (`scope=api`, the personal API key), `authorization_code` (SSO, PKCE) and `refresh_token`. Two-step login: a 400 naming
+  `TwoFactorProviders2` (authenticator 0 and email 1 are supported; Duo, YubiKey and WebAuthn are refused with a CONFIGURATION
+  message suggesting the API key) lets the user choose when several apply. For email it sends the code
+  (`POST /api/two-factor/send-email-login` with the master password hash), then asks for the code with `askText` and repeats
+  the request with `twoFactorToken` / `twoFactorProvider` (`twoFactorRemember=0`). A new-device verification request
+  (`newDeviceOtp`) is answered the same way. An SSO-required response tells the user to use SSO.
+- **Session** (`SLOT_SESSION`, a `TokenSet`): access and refresh tokens and their expiry, plus in `extra` the user key (base64),
+  the user ID (the JWT's `sub`) and the email. It is refreshed under a per-connection lock before it expires; an API-key session
+  without a refresh token signs in again with the stored key. A refresh refused with 400 or 401 removes the session and is
+  AUTH_REQUIRED, as is a 401 that persists after one renewal (`authorized {}`).
+- **Sync** `GET /api/sync?excludeDomains=true`, decrypted into a `BwVault` and kept in `BitwardenVaultMemory` (in memory, per
+  connection; forgotten on sign-out and invalidate). A read within 10 s reuses it. After that, fresh reads first ask
+  `GET /api/accounts/revision-date` and sync again only when it changed; browsing reuses it for 10 minutes. A cipher that can't
+  be decrypted (an unknown EncString type, a missing organization key) is kept with a problem note shown in the listing;
+  references to it fail with that message, and the rest of the vault still works. Deleted (trashed) ciphers are left out.
+
+### Sign-in
+
+| Method | Flow |
+|---|---|
+| Email and master password (`password`) | prelogin → `askPassword` → keys derived, password array zeroed → token (2FA and new device as above) → user key decrypted → master key wiped |
+| Personal API key (`api-key`) | `client_id` (`user.<uuid>`, checked) and `client_secret` from `CredentialVault` secret options → `client_credentials` → the account's KDF → `askPassword` (up to three tries; a MAC failure on the protected user key means "the master password is wrong") |
+| Single sign-on (`sso`) | `LoopbackServer` on the first free port of 8065–8070 (the ports Bitwarden's server allows for the CLI client's redirect), PKCE S256, and a random `state` compared in constant time (the server appends `_identifier=…`, stripped first). The system browser opens `<web vault>/#/sso?clientId=cli&redirectUri=…&state=…&codeChallenge=…[&identifier=…]` → `authorization_code` → `askPassword`. Accounts without a master password (trusted-device encryption, Key Connector) are refused with a message: they need device keys or a key server EnvBridge doesn't implement |
+
+`SignInInteraction.askPassword(title, prompt): CharArray?` and `askText(title, prompt): String?` default to null, so other
+callers and providers are unaffected. `IdeSignInInteraction` implements them with `AskTextDialog` on the EDT; the password
+field's characters are returned and the field cleared. The master password is never stored. **What is stored** after unlock is
+the decrypted user key plus the tokens, as Bitwarden's own clients store them for "stay unlocked" (vault timeout "never"):
+restarting the IDE doesn't ask again, and anyone who can read the IDE's password storage can decrypt the vault (they could read
+every other provider's tokens too). The method descriptions say so. Sign Out removes the session and the in-memory vault.
+
+### Writes
+
+| Action | Item path | Container path or root |
+|---|---|---|
+| New | a hidden custom field, or an empty built-in filled; an existing name is refused; the comment is appended to the notes as `KEY: comment` | a new login item (name = key, value = password, comment = notes; in the folder, or in the collection and its organization); a name already there is refused |
+| Update | the value; a non-null comment replaces the notes; a new key renames a custom field (built-ins keep their names) | — |
+| Delete | a custom field is removed, a built-in emptied; never the item | refused: items are not deleted |
+| Move / copy | stored values (the TOTP seed, not the code) go into the destination item in one save, then are removed from the source in a second; `notRemoved` reports a failed removal | not a destination |
+
+Each write is a read-modify-write of one cipher (`BwItemEdit`, `NativeItemEdit`): `GET /api/ciphers/{id}`, change only the
+touched JSON members (keys matched ignoring case, since servers differ between PascalCase and camelCase), re-encrypt only the
+changed values with the cipher's item key or its owner's key, and `PUT` it back with the `lastKnownRevisionDate` that was read
+and `encryptedFor` = the user ID. Every other member (other fields, URIs with their match settings, the password history,
+favorite, reprompt, `key`) is sent as it was; response-only members are stripped. A changed password is pushed into the
+password history (at most 5 entries, as the clients keep). New URIs get a `uriChecksum`. New items go to `POST /api/ciphers`
+(personal) or `POST /api/ciphers/create` with `collectionIds` (organization). A server "out of date" refusal becomes
+CONFIGURATION "changed in Bitwarden since it was read; refresh and try again". The in-memory vault is dropped after each write.
+
+### Dashboard
+
+`<web vault>/#/vault?itemId=<id>` for an item and its values. The web vault is `vault.bitwarden.com` / `vault.bitwarden.eu`
+for the clouds, the base URL otherwise.
+
+### varlock (follow-up)
+
+`@varlock/bitwarden-plugin` 2.0.3 has two parts: `@initBitwarden` + `bitwarden(secretId)` read **Bitwarden Secrets Manager**
+(machine-account access tokens, secrets by UUID), a separate product and API that this provider doesn't cover; `@initBwp` +
+`bwp("item", field=…)` read the Password Manager vault through `bw get item`. varlock compatibility mode doesn't map either yet:
+like any function of a plugin it doesn't know, they don't resolve at launch. Mapping `bwp()` to a `bw://` connection is the natural
+follow-up: the item query is a name or ID searched across the whole vault (not a folder path), the field defaults to
+`password`, and `bwp(…, field=totp)` returns the stored **seed**, where `bw://…/totp` gives the current code, so the mapping
+has to keep varlock's meaning. `appDataDir` / `sessionToken` / `masterPassword` would select or bypass the connection.
+
+### Tests
+
+- `BitwardenCryptoTest`: the Bitwarden SDK's published vectors for PBKDF2 and Argon2id master keys and master password hashes,
+  stretching, KDF validation, the type 2 round trip, MAC and malformed-string refusal, type 0 / 1 / 7 / unknown refusal, a wrong
+  password, RSA types 3 and 4 with the SDK's test key, TOTP (RFC 6238 vectors, `otpauth://`).
+- `BitwardenGrammarTest`: parsing, formatting, nested names, IDs, `*` / `**`, malformed references, the tree's placements,
+  aliases and ambiguity messages.
+- `MockBitwarden`: a JDK HttpServer speaking the identity and API endpoints with real encryption (folders, collections,
+  organizations, items with and without item keys), 2FA (authenticator, email, a choice of both), new-device OTP, the API key,
+  SSO, short-lived tokens and revocation, revision dates and conflicts. `BitwardenPlatformTest` covers every sign-in, that the
+  password array is zeroed, refresh and expiry, reads, launches from one sync, ambiguity, type 0 refusal, writes (fields kept
+  verbatim, password history, item keys, organization items), move and copy, conflicts, *Read-only*, the dashboard link.
+- `BitwardenIntegrationTest` against a pinned `vaultwarden/server` (`scripts/integration/start.sh`) registers throwaway
+  accounts with keys the test generates, creates nested folders, an organization with nested collections, and items with and
+  without item keys through the API, then signs in as a user (password; authenticator 2FA on a second account; the personal API
+  key) and covers reads, launches, writes (checked with a fresh sync and the stored ciphers), a stale save refused, refresh and
+  an invalid session, and a wrong master password.
+
+### Known limits and unverified assumptions
+
+- Verified against Vaultwarden 1.37.5 only. The official cloud's identity and API responses are assumed to match (Vaultwarden
+  follows them) but weren't checked against a live bitwarden.com account. The cloud may ask unknown clients for a captcha,
+  which isn't handled (the personal API key avoids it); a new-device code is handled.
+- SSO and the email two-step code are tested against the mock only (they need an identity provider and SMTP).
+- Not supported: WebAuthn / FIDO2, YubiKey OTP and Duo two-step login; trusted-device and Key Connector accounts; Bitwarden
+  Send; card and identity built-ins (their custom fields work); attachments; creating folders or collections.
+- Vaultwarden accepts a revision date up to one second older than the cipher's, so two saves within one second can both pass.
+- The whole vault is synced and held decrypted in memory while it is used, as the Bitwarden clients do.
+
 ## Fourth provider: Doppler
 
 Chosen after 1Password because Doppler is popular with application teams that want hosted secrets per environment without
@@ -1971,6 +2123,8 @@ custom addresses get none.
 | Secrets on screen or in clipboard | Masked by default, auto-hide on reveal, clipboard auto-clear, console masking (M3). |
 | Plaintext transport | `https://` required, except loopback. The IDE's proxy and certificate settings apply (self-hosted CAs). |
 | Accidental production use | Prod guard (M3) for launches and for creating secrets in production-like environments; no edits or deletes. |
+| Bitwarden master password or vault key exposed | The master password is asked for in a password dialog, handled as a char array, wiped after derivation and never stored; only the decrypted user key and tokens are kept, in PasswordSafe (as Bitwarden's "stay unlocked"), and removed on Sign Out; the decrypted vault lives in memory only. KDF parameters from the server are bounded. |
+| Tampered or downgraded Bitwarden ciphertext | The HMAC is checked in constant time before decryption; EncString type 0 (no MAC) and unknown types are refused; writes are always type 2 with a fresh IV. |
 | Secrets on child process command lines (1Password CLI) | Tokens go only into the child's environment; values written go on stdin as item JSON (never `field=value` assignments); argv carries names and flags only; inherited `OP_*` credentials are removed. |
 | AWS credentials leaking through signing or the CLI | The secret access key only computes the SigV4 signature and is never sent; `aws configure export-credentials` gets only the profile name on argv, its stdout (credentials) is parsed in memory and never logged; profile credentials are read at use time, never copied to settings or PasswordSafe. |
 | A concurrent change to an AWS secret silently overwritten by a read-modify-write | Writes go to a version that isn't current yet and become current only through `UpdateSecretVersionStage` with `RemoveFromVersionId` = the version read; AWS refuses the move if anything else became current meanwhile. |

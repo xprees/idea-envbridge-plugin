@@ -9,6 +9,7 @@
 #   OPENBAO_ADDR_IT   OpenBao dev server, root token OPENBAO_TOKEN_IT  (default http://127.0.0.1:8300, root-token)
 #   INFISICAL_URL_IT  a fresh, not yet bootstrapped Infisical          (default http://127.0.0.1:8080)
 #   LOCALSTACK_URL_IT LocalStack with Secrets Manager                   (default http://127.0.0.1:4566)
+#   VAULTWARDEN_URL_IT Vaultwarden with sign-ups open                   (default http://127.0.0.1:8180)
 #
 # Only throwaway test credentials are involved; nothing here is a real secret.
 set -euo pipefail
@@ -20,6 +21,7 @@ OPENBAO_ADDR_IT=${OPENBAO_ADDR_IT-http://127.0.0.1:8300}
 OPENBAO_TOKEN_IT=${OPENBAO_TOKEN_IT:-root-token}
 INFISICAL_URL_IT=${INFISICAL_URL_IT-http://127.0.0.1:8080}
 LOCALSTACK_URL_IT=${LOCALSTACK_URL_IT-http://127.0.0.1:4566}
+VAULTWARDEN_URL_IT=${VAULTWARDEN_URL_IT-http://127.0.0.1:8180}
 
 mkdir -p "$(dirname "$OUT")"
 : > "$OUT"
@@ -212,6 +214,15 @@ if [[ -n $LOCALSTACK_URL_IT ]]; then
     echo "ENVBRIDGE_IT_AWS_SECRET_ACCESS_KEY=test"
   } >> "$OUT"
   echo "Seeded LocalStack at $LOCALSTACK_URL_IT"
+fi
+
+# ---- Vaultwarden (Bitwarden) -----------------------------------------------------------------------------------------
+# Only waited for: the tests register their user, organization and items themselves, with keys they generate (the vault is
+# end-to-end encrypted, so seeding it takes the client-side cryptography the tests have)
+if [[ -n $VAULTWARDEN_URL_IT ]]; then
+  wait_for "$VAULTWARDEN_URL_IT/alive" Vaultwarden
+  echo "ENVBRIDGE_IT_VAULTWARDEN_URL=$VAULTWARDEN_URL_IT" >> "$OUT"
+  echo "Vaultwarden is up at $VAULTWARDEN_URL_IT"
 fi
 
 echo "Wrote $OUT"

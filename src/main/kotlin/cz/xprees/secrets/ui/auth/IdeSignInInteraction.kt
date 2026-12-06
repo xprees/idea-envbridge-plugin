@@ -31,4 +31,20 @@ class IdeSignInInteraction(private val project: Project?, private val indicator:
         if (app.isDispatchThread) ask.run() else app.invokeAndWait(ask, indicator.modalityState)
         return chosen
     }
+
+    override fun askPassword(title: String, prompt: String): CharArray? = ask(title, prompt, secret = true) { it.password() }
+
+    override fun askText(title: String, prompt: String): String? = ask(title, prompt, secret = false) { it.text().takeIf(String::isNotEmpty) }
+
+    /** Shows [AskTextDialog] on the EDT in the indicator's modality while the flow's thread waits; null when cancelled. */
+    private fun <T> ask(title: String, prompt: String, secret: Boolean, read: (AskTextDialog) -> T?): T? {
+        var answer: T? = null
+        val ask = Runnable {
+            val dialog = AskTextDialog(project, title, prompt, secret)
+            if (dialog.showAndGet()) answer = read(dialog)
+        }
+        val app = ApplicationManager.getApplication()
+        if (app.isDispatchThread) ask.run() else app.invokeAndWait(ask, indicator.modalityState)
+        return answer
+    }
 }
