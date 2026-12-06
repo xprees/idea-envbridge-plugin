@@ -1,12 +1,13 @@
 # EnvBridge
 
 Secrets from your secret manager in the IDE's environment variables, without `.env` files. Works with **Infisical**,
-**HashiCorp Vault**, **OpenBao**, **1Password**, **Bitwarden** (and **Vaultwarden**), **Doppler** and **AWS Secrets Manager**.
+**HashiCorp Vault**, **OpenBao**, **1Password**, **Bitwarden** (and **Vaultwarden**), **Bitwarden Secrets Manager**, **Doppler** and
+**AWS Secrets Manager**.
 
 <!-- Plugin description -->
 <p><b>Unofficial integration</b>, not affiliated with, endorsed by or sponsored by Infisical Inc., HashiCorp (an IBM company),
 the OpenBao project, AgileBits Inc. (1Password), Bitwarden Inc., the Vaultwarden project, Doppler Inc. or Amazon Web Services, Inc.
-"Infisical", "HashiCorp Vault", "OpenBao", "1Password", "Bitwarden", "Doppler", "AWS" and "AWS Secrets Manager" are trademarks of their owners and are used only to say which
+"Infisical", "HashiCorp Vault", "OpenBao", "1Password", "Bitwarden", "Bitwarden Secrets Manager", "Doppler", "AWS" and "AWS Secrets Manager" are trademarks of their owners and are used only to say which
 services this plugin works with.</p>
 
 <p>Use your <b>Infisical</b> secrets in IntelliJ IDEA, WebStorm, PyCharm, GoLand, Rider and the other JetBrains IDEs, so you can run
@@ -70,6 +71,10 @@ handed to the process in memory. Nothing is written to disk.</p>
       item. Sign in with your email and master password (two-step login with an authenticator app or email code), a personal API
       key, or single sign-on in the browser. The vault is decrypted in the IDE (no Bitwarden CLI needed), or read through the
       <b>Bitwarden CLI</b> if you prefer; the <b>master password is never stored</b>. Create, edit, move and delete values of items; items themselves are never deleted</li>
+  <li><b>Bitwarden Secrets Manager</b> (US and EU cloud, self-hosted): <code>DB_PASSWORD=bws://DB_PASSWORD</code> from the bound
+      project, <code>bws://Backend/DB_PASSWORD</code> from another, or <code>bws://*</code> for every secret of a project. Signs in
+      as a <b>machine account</b> with its access token (kept in the IDE's password storage) and decrypts in the IDE, as
+      Bitwarden's SDK does. Create, edit, rename, move and delete secrets</li>
   <li><b>Doppler</b>: <code>DB_PASSWORD=doppler://DB_PASSWORD</code> from the bound config, <code>doppler://prd:DB_PASSWORD</code>
       from another, or <code>doppler://*</code> for every secret of a config. Sign in <b>through the system browser</b> (like
       <code>doppler login</code>) or with a personal, service account or service token; reads the CLI's <code>doppler.yaml</code>.
@@ -87,7 +92,7 @@ handed to the process in memory. Nothing is written to disk.</p>
 </ul>
 
 <p>Settings: <i>Settings › Tools › EnvBridge</i>. The plugin only reads secrets, except when you change one yourself
-(<i>New Secret…</i>, <i>Edit Secret…</i>, <i>Move…</i>, <i>Delete…</i>, <i>Extract Value to Secret Manager…</i>, <i>Move File to Secret Manager…</i>; Infisical, Vault and OpenBao, 1Password, Bitwarden, Doppler, AWS Secrets Manager).
+(<i>New Secret…</i>, <i>Edit Secret…</i>, <i>Move…</i>, <i>Delete…</i>, <i>Extract Value to Secret Manager…</i>, <i>Move File to Secret Manager…</i>; Infisical, Vault and OpenBao, 1Password, Bitwarden, Bitwarden Secrets Manager, Doppler, AWS Secrets Manager).
 <i>Read-only</i> in the settings turns all writing off.</p>
 <!-- Plugin description end -->
 
@@ -179,6 +184,7 @@ with *Layered .env files*, which the mode implies) and evaluates item values:
 | `doppler()`, `doppler("KEY")`, `doppler(id, "KEY")` | `@initDoppler(project=…, config=…)` give the project and config |
 | `awsSecret()` (the item's name), `awsSecret("name")`, `awsSecret("name#key")`, `awsSecret("name#db.host")` (nested JSON), `awsSecret("name", key="k")`, `awsSecret(id, "name")` | AWS Secrets Manager, by the secret's exact name (also with a *Name layout* on the connection); `namePrefix` of `@initAws` is prepended, `region=` picks the connection of that region. Without a key: the secret's plain string, or its JSON |
 | `bwp("item")`, `bwp("item", field=username)`, `bwp(id, "item")` | A field of a Bitwarden / Vaultwarden vault item through a Bitwarden connection (`@initBwp(…)`), as the plugin reads it with `bw get item`: the item is its ID, or what bw's search finds by name, username, URI host or notes **anywhere in the vault** (several matches stop the launch, naming them). `field=` is `password` (the default), `username`, `notes`, `uri` (the first), `totp` (the **stored seed** or `otpauth://` URI, not a code, as varlock gives it) or a custom field by name, ignoring case |
+| `bitwarden("<secret id>")`, `bitwarden(id, "<secret id>")` | A Bitwarden Secrets Manager secret by its ID (a UUID), in any project the machine account of your Secrets Manager connection can read. `@initBitwarden(apiUrl=…, identityUrl=…)` picks the connection with those addresses; the header's `accessToken=` is never read |
 | `$NAME`, `${NAME}`, `${NAME:-default}`, `"text ${A} $B"`, `ref(NAME)` | Interpolation and references to other items (or values set on the run configuration). Single-quoted values are taken literally, `\$` isn't expanded |
 | `concat(…)`, `fallback(…)`, `forEnv(…)`, `eq`, `if`, `ifs`, `not`, `and`, `or`, `isEmpty`, `cache(x)` (just `x`) | Evaluated as varlock does |
 | `@currentEnv=$APP_ENV` | The environment of the launch (which `.env.[env]` files are read, what `forEnv(…)` sees): *Run with environment…* first, then the item `@currentEnv` names (its value on the run configuration, else in `.env.schema` / `.env` / `.env.local`), then EnvBridge's selected environment |
@@ -192,17 +198,17 @@ config with an EnvBridge reference such as `INFISICAL=infisical://*` / `DOPPLER=
 `remap`, plugin functions of other secret managers, …). Each stops the launch before anything is fetched with a message saying
 why; the notification names the variable and the function (never a value) and opens the file. `@plugin(…)` is ignored: plugins
 are never loaded. Function shapes follow the plugins as published: `@varlock/1password-plugin` 2.0.7, `infisical-plugin` 2.1.3,
-`hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2, `aws-secrets-plugin` 1.3.0 and `bitwarden-plugin` 2.0.3 (its `bwp()`).
+`hashicorp-vault-plugin` 2.1.2, `doppler-plugin` 2.0.2, `aws-secrets-plugin` 1.3.0 and `bitwarden-plugin` 2.0.3 (`bwp()` and `bitwarden()`).
 `allowMissing=true` exists only for
-`infisical()` and `op()`, as in varlock. Plugin data types (`@type=dopplerServiceToken`, `awsAccessKey`, `bwSessionToken`, `opServiceAccountToken`,
+`infisical()` and `op()`, as in varlock. Plugin data types (`@type=dopplerServiceToken`, `awsAccessKey`, `bwSessionToken`, `bitwardenAccessToken`, `opServiceAccountToken`,
 …) are checked as the plugins check them and make a variable sensitive and internal where the plugin says so.
 
-**Instances and connections.** `@initInfisical(siteUrl=…)`, `@initHcpVault(url=…)` and `@initOp(connectHost=…)` choose the
-connection with that URL (`@initAws(region=…)` one with that region); a launch fails when you have none, EnvBridge never connects to a server you
+**Instances and connections.** `@initInfisical(siteUrl=…)`, `@initHcpVault(url=…)`, `@initOp(connectHost=…)` and
+`@initBitwarden(apiUrl=…, identityUrl=…)` choose the connection with that URL (`@initAws(region=…)` one with that region); a launch fails when you have none, EnvBridge never connects to a server you
 didn't add. Otherwise an instance with an ID (`@initHcpVault(id=prod, …)`, `vaultSecret(prod, …)`) uses your connection of that
 provider named like it (`prod`), and an instance without an ID the project's binding (`@initBwp` names no server: `bw` keeps its own, so
 its instances always work this way). **Credentials in `@init…`**
-(`clientSecret=`, `token=`, `secretId=`, `serviceToken=`, `sessionToken=`, `masterPassword=`, …) are never read; written inline, they get a warning. Items only
+(`clientSecret=`, `token=`, `secretId=`, `serviceToken=`, `sessionToken=`, `masterPassword=`, `accessToken=`, …) are never read; written inline, they get a warning. Items only
 credentials refer to (`INFISICAL_CLIENT_SECRET=`) aren't required.
 
 Resolved values are secrets like any other: masked in the console (also a secret inside a `concat(…)`), listed in the launch
@@ -213,7 +219,7 @@ in the same files.
 
 In `.env` files the editor understands these functions too: masked hints, hover and *Secret missing* work on `infisical()`,
 `vaultSecret(…)`, `doppler(…)` and `awsSecret(…)` with plain arguments (not on `bwp(…)`, which searches the vault rather than naming
-an item's place); *Extract Value to Secret Manager…* and *Bind to Secret…*
+an item's place, nor on `bitwarden(…)`, which names a secret by its ID); *Extract Value to Secret Manager…* and *Bind to Secret…*
 (when clearing the value) write `KEY=infisical()` instead of a binding comment (for a Bitwarden value `bwp("item")` or
 `bwp("item", field="f")`, named by the item's name; a `totp` value stays a reference, since `bwp()` would give the seed); renaming or moving a secret rewrites the
 functions that read it (`infisical("OLD")` → `infisical("NEW")`).
@@ -503,6 +509,49 @@ HMAC-SHA256) with the item's own key or the vault's. If the item changed in Bitw
 
 **Open in Dashboard**: opens the item in your web vault.
 
+### Bitwarden Secrets Manager
+
+[Bitwarden Secrets Manager](https://bitwarden.com/products/secrets-manager/) is separate from the Bitwarden password vault above:
+an organization's secrets, grouped in **projects**, read by **machine accounts**. Each project is an EnvBridge project with one
+environment (`default`): Secrets Manager has no environments (teams usually keep a project per environment, `Backend prod`,
+`Backend dev`, and bind the one they work with). A project's secrets are its keys; there are no folders. Presets:
+**Bitwarden cloud (US)** `https://vault.bitwarden.com` and **(EU)** `https://vault.bitwarden.eu`; for a self-hosted server enter
+its address (identity and API under `/identity` and `/api`), or set the **Identity URL** and **API URL** options.
+
+| Reference | Means |
+|---|---|
+| `bws://DB_PASSWORD` | secret `DB_PASSWORD` of the bound project |
+| `bws://Backend/DB_PASSWORD` | of project *Backend* (its name or its ID) |
+| `bws://Backend/*`, `bws://*` | every secret of the project |
+| `bws://Backend/team%2Fdb` | a key with a `/` (or a leading or trailing space, `%`, `?`, `#`) is percent-encoded |
+| `bws://Backend/DB_PASSWORD?connection=CI` | another connection |
+
+- Projects are named by ID, by name, or by name ignoring case when that names one project; a name several projects share is
+  refused with their IDs. Secrets a machine account was given without a project appear in a project *(no project)* (`bws://-/KEY`).
+- Secrets Manager allows two secrets with the same key in a project: the oldest is read, the tool window says so, and writes to
+  that key are refused naming both IDs (rename one in Bitwarden).
+- The secrets the machine account can read are read with one sync for every project (a launch syncs once); later reads ask the
+  server for changes since the last sync and reuse what they have when nothing changed.
+
+| Method | Setup |
+|---|---|
+| **Machine account access token** | *Secrets Manager › Machine accounts › (account) › Access tokens › Create access token*. Paste the token (`0.<id>.<secret>:<key>`); give the machine account *Can read* (or *Can read, write*) on the projects |
+
+**The access token is kept only in the IDE's password storage**, never in settings files, logs or command lines. It signs in
+with OAuth client credentials; the identity server answers with an access token and the organization's key, encrypted with a key
+derived from the access token's own encryption key (which never leaves the IDE). Values are decrypted in the IDE with the
+organization's key, after checking each one's HMAC. The server's token and the decrypted organization key are kept in the
+password storage as the connection's session; when the session expires the access token signs in again. **Sign Out** removes
+the session and the access token.
+
+**Writing** (off with *Read-only*): *New Secret…* creates a secret in the project (the comment is its note); *Edit Secret…*
+changes the value and the note, and a new key renames it; *Move…* to another project changes the secret's project, so it keeps
+its ID (with *Overwrite*, the destination's secret with that key is deleted); *Delete…* deletes the secret. Key, value and note
+are encrypted with the organization's key (AES-256-CBC with HMAC-SHA256) before they are sent. A machine account that may only
+read a project gets Bitwarden's refusal.
+
+**Open in Dashboard**: the project's secrets in the web app (`#/sm/<organization>/projects/<project>/secrets`).
+
 ### Doppler
 
 A Doppler **project** is a project and a **config** is an environment: `dev`, `dev_personal`, `stg`, `prd` and branch configs
@@ -637,6 +686,10 @@ plugin itself (no AWS SDK). Tested against LocalStack and a signature-checking m
   password, the API key nor `BW_SESSION` is ever on `bw`'s command line: they reach it only in its environment (the password
   under a random variable name, for `--passwordenv`), inherited `BW_*` variables are removed, values written go to `bw` on
   stdin, and `bw` runs with its own data directory (`BITWARDENCLI_APPDATA_DIR`) per connection.
+- **Bitwarden Secrets Manager**: the access token is kept in the IDE's password storage only, never in settings, logs, URLs or
+  messages (parse errors never repeat it). Its encryption key never leaves the IDE: only the access token's ID and client secret
+  are sent, to sign in. Values are decrypted in the IDE after a constant-time HMAC check; writes are encrypted as type 2
+  (AES-256-CBC with HMAC-SHA256). Sign Out removes the session, the organization key and the access token.
 - **AWS**: the secret access key only computes each request's signature and is never sent. Profile credentials stay in the
   AWS files and are read when needed; the AWS CLI gets only the profile name on its command line, and the temporary credentials it
   prints are kept in memory, never logged. IAM Identity Center tokens (and the client registration) are kept in the IDE's password
@@ -661,7 +714,7 @@ Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 This is an independent, unofficial project. It is not affiliated with, endorsed by or sponsored by Infisical Inc., HashiCorp (an
 IBM company), the OpenBao project, AgileBits Inc., Bitwarden Inc., the Vaultwarden project, Doppler Inc. or Amazon Web Services, Inc. "Infisical" and the Infisical logo are trademarks of Infisical Inc.;
 "HashiCorp" and "Vault" are trademarks of HashiCorp; "OpenBao" is a trademark of the Linux Foundation; "1Password" is a trademark
-of AgileBits Inc.; "Bitwarden" is a trademark of Bitwarden Inc.; "Doppler" is a trademark of Doppler Inc.; "AWS" and "AWS Secrets Manager" are trademarks of Amazon.com, Inc. or its affiliates. This plugin uses none of their logos or other brand assets, and it contains none of their source code. It talks
+of AgileBits Inc.; "Bitwarden" and "Bitwarden Secrets Manager" are trademarks of Bitwarden Inc.; "Doppler" is a trademark of Doppler Inc.; "AWS" and "AWS Secrets Manager" are trademarks of Amazon.com, Inc. or its affiliates. This plugin uses none of their logos or other brand assets, and it contains none of their source code. It talks
 to their documented APIs, runs the 1Password CLI and AWS CLI the user installed, and reimplements documented behaviour of their CLIs
 (Infisical's browser sign-in callback and `.infisical.yaml`, Vault's OIDC redirect URI and `~/.vault-token`, 1Password's secret
-reference syntax, Bitwarden's documented vault encryption and sign-in protocol, Doppler's `doppler login` flow and `doppler.yaml`).
+reference syntax, Bitwarden's documented vault encryption and sign-in protocol and its Secrets Manager SDK's access token protocol, Doppler's `doppler login` flow and `doppler.yaml`).

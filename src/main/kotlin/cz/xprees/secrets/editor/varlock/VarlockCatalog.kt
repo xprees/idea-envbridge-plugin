@@ -26,6 +26,9 @@ object VarlockCatalog {
         DOPPLER("initDoppler", listOf("doppler"), "varlock.plugin.doppler", "doppler"),
         AWS("initAws", listOf("aws-secrets"), "varlock.plugin.aws", "aws-secrets"),
         BITWARDEN("initBwp", listOf("bitwarden"), "varlock.plugin.bitwarden", "bitwarden"),
+
+        // The same package as BITWARDEN: its Secrets Manager half
+        BITWARDEN_SM("initBitwarden", listOf("bitwarden"), "varlock.plugin.bitwarden.sm", "bitwarden"),
         ;
 
         /** The provider EnvBridge resolves this plugin's functions with, which also lists the `@init…` parameters. */
@@ -52,6 +55,9 @@ object VarlockCatalog {
         "awsAccessKey" to Plugin.AWS,
         "awsSecretKey" to Plugin.AWS,
         "bwSessionToken" to Plugin.BITWARDEN,
+        "bitwardenAccessToken" to Plugin.BITWARDEN_SM,
+        "bitwardenSecretId" to Plugin.BITWARDEN_SM,
+        "bitwardenOrganizationId" to Plugin.BITWARDEN_SM,
     )
 
     /** A function usable in values: its [name], the arguments shown in completion ([signature]) and where it comes from. */
@@ -94,6 +100,7 @@ object VarlockCatalog {
         Function("awsSecret", "(\"name#key\", key=)", Source.PLUGIN, Plugin.AWS),
         Function("awsParam", "(\"/path#key\", key=)", Source.PLUGIN, Plugin.AWS),
         Function("bwp", "(\"item\", field=)", Source.PLUGIN, Plugin.BITWARDEN),
+        Function("bitwarden", "(\"secret id\")", Source.PLUGIN, Plugin.BITWARDEN_SM),
     )
 
     private val BY_NAME = FUNCTIONS.associateBy { it.name }

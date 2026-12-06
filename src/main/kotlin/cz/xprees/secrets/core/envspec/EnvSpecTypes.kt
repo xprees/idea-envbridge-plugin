@@ -123,6 +123,10 @@ sealed interface EnvSpecType {
             PluginType("awsAccessKey", impliesSensitive = false, impliesInternal = false) { Regex("[A-Z0-9]{20}").matches(it) },
             PluginType("awsSecretKey", impliesSensitive = true, impliesInternal = false) { it.length == 40 },
             PluginType("bwSessionToken", impliesSensitive = true, impliesInternal = true) { it.isNotEmpty() },
+            // The plugin checks only 0.<id>.<secret>:<key> loosely; so does EnvBridge
+            PluginType("bitwardenAccessToken", impliesSensitive = true, impliesInternal = true) { v -> v.split('.').let { it.size == 3 && it[0] == "0" && ':' in it[2] } },
+            PluginType("bitwardenSecretId", impliesSensitive = false, impliesInternal = false) { UUID.matches(it) },
+            PluginType("bitwardenOrganizationId", impliesSensitive = false, impliesInternal = false) { UUID.matches(it) },
         ).associateBy { it.name }
 
         /** The type names EnvBridge checks. */

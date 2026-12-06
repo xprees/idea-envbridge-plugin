@@ -2,6 +2,7 @@ package cz.xprees.secrets.run
 
 import com.intellij.openapi.project.Project
 import cz.xprees.secrets.SecretsBundle
+import cz.xprees.secrets.bws.BwsAuthMethods
 import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.model.SecretEntry
 import cz.xprees.secrets.core.provider.SecretProvider
@@ -66,7 +67,7 @@ class VarlockLaunchException(val problems: List<VarlockLocatedProblem>) :
  * secret functions through EnvBridge connections ([LaunchSecretResolver.fetcher]).
  *
  * **Instances to connections** (`@initInfisical(id=prod, …)`, `infisical(prod, "KEY")`): an instance whose `@init…` names a server
- * (`siteUrl=` of Infisical, `url=` of Vault, `connectHost=` of 1Password: a Connect connection) uses the EnvBridge connection of
+ * (`siteUrl=` of Infisical, `url=` of Vault, `connectHost=` of 1Password: a Connect connection, `apiUrl=` / `identityUrl=` of Bitwarden Secrets Manager) uses the EnvBridge connection of
  * that provider with that URL, and fails when there is none (EnvBridge never connects to a server the user didn't add); AWS's
  * `region=` narrows to the connections of that region, failing likewise. Among the rest, a named instance uses the connection
  * **named like the instance** (case-insensitive), else `account=` (1Password) / `profile=` (AWS) prefer a connection with that
@@ -139,7 +140,8 @@ object VarlockLaunch {
             } catch (e: IllegalArgumentException) {
                 throw invalid(e)
             }
-            // bwp(): the item bw's search finds anywhere in the vault, read as the plugin reads it (field=totp: the stored seed)
+            // bwp(): the item bw's search finds anywhere in the vault, read as the plugin reads it (field=totp: the stored seed);
+            // bitwarden(id): the Secrets Manager secret with that ID, in any project the machine account may read
             mapped.itemSearch?.let { search ->
                 val source = SecretsService.getInstance().client(fetcher.connection(reference)) as? VarlockItemSearch
                     ?: throw invalid(IllegalArgumentException("its connection can't search items"))
@@ -150,10 +152,12 @@ object VarlockLaunch {
                     if (e.kind != SecretProviderException.Kind.CONFIGURATION) throw e
                     throw invalid(IllegalArgumentException(e.message))
                 } ?: throw VarlockException(
-                    VarlockProblem(Code.MISSING_SECRET, call.itemKey, listOf("${call.function}()", SecretsBundle.message("varlock.bitwarden.no.item", search.query))),
+                    VarlockProblem(Code.MISSING_SECRET, call.itemKey, listOf("${call.function}()", SecretsBundle.message(if (call.provider == VarlockProvider.BITWARDEN_SM) "varlock.bws.no.secret" else "varlock.bitwarden.no.item", search.query))),
                 )
-                functions[reference] = call.function
-                return VarlockValue(value, setOf(SecretUse(reference, fetcher.scope(reference), value)))
+                // bitwarden(id): labelled with where the secret is (its project and key)
+                val label = source.varlockItemReference(search.query, search.field)?.copy(connectionId = reference.connectionId) ?: reference
+                functions[label] = call.function
+                return VarlockValue(value, setOf(SecretUse(label, fetcher.scope(label), value)))
             }
             if (mapped.whole) {
                 val entries = fetcher.entries(reference).filter { !it.valueHidden }
@@ -260,6 +264,19 @@ object VarlockLaunch {
             VarlockProvider.ONEPASSWORD -> init["connectHost"]
             else -> null
         }?.takeIf { it.isNotBlank() }
+        // @initBitwarden(apiUrl=…, identityUrl=…): the Secrets Manager connection with those addresses
+        if (provider == VarlockProvider.BITWARDEN_SM) {
+            val raw = listOfNotNull(init["apiUrl"], init["identityUrl"]).filter { it.isNotBlank() }
+            if (raw.isNotEmpty()) {
+                fun wanted(arg: String) = init[arg]?.takeIf { it.isNotBlank() }?.let { SecretConnection.normalizeBaseUrl(it) ?: "" }
+                val api = wanted("apiUrl")
+                val identity = wanted("identityUrl")
+                return candidates.firstOrNull { candidate ->
+                    val urls = BwsAuthMethods.urls(candidate)
+                    (api == null || urls.api.equals(api, ignoreCase = true)) && (identity == null || urls.identity.equals(identity, ignoreCase = true))
+                } ?: throw VarlockException(VarlockProblem(Code.NO_CONNECTION, key, listOf(provider.initDecorator, raw.joinToString(", "))))
+            }
+        }
         if (server != null) {
             val wanted = SecretConnection.normalizeBaseUrl(server)
             // A 1Password Connect server: only connections that sign in to a Connect server have its URL

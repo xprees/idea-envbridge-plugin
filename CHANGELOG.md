@@ -28,6 +28,20 @@
   `bw get item` finds by name, username, URI or notes anywhere in the vault (several matches stop the launch, naming them), the
   default field is the password, and `field=totp` gives the stored seed, not a code. `@initBwp`, its credentials and
   `@type=bwSessionToken` are known to completion, hover and the checks
+- **Bitwarden Secrets Manager.** A new secret manager: `bws://DB_PASSWORD` reads a secret of the bound project,
+  `bws://Backend/DB_PASSWORD` one of another project (by name or ID), `bws://*` and `bws://Backend/*` every secret of a project;
+  `?connection=` picks a connection. Each project is an EnvBridge project with one environment (Secrets Manager has none). US
+  and EU cloud and self-hosted servers (optional identity and API URLs). Signs in as a machine account with its access token,
+  kept only in the IDE's password storage; values are decrypted in the IDE with the organization key the server sends encrypted
+  with the access token's own key, as Bitwarden's SDK does, after checking each MAC. Create, edit (note as the comment), rename,
+  move (the secret keeps its ID) and delete secrets, encrypted as AES-256-CBC with HMAC-SHA256. Duplicate keys read the oldest
+  and refuse writes, naming the secrets. One sync serves all projects, and later reads ask only for changes. Sign Out removes the
+  session and the access token
+- **varlock `bitwarden()`.** In the varlock mode, `bitwarden("<secret id>")` and `bitwarden(id, "<secret id>")` of
+  `@varlock/bitwarden-plugin` read the Secrets Manager secret with that ID through your Secrets Manager connection;
+  `@initBitwarden(apiUrl=…, identityUrl=…)` picks the connection with those addresses, and `accessToken=` is never read.
+  `@initBitwarden`, `bitwarden()` and the `bitwardenAccessToken`, `bitwardenSecretId` and `bitwardenOrganizationId` types are
+  known to completion, hover and the checks
 - **Bitwarden through the Bitwarden CLI.** Three sign-in methods for those who prefer the official client, *Bitwarden CLI: email +
   password* (with two-step login codes), *Bitwarden CLI: API key* and *Bitwarden CLI: SSO*, through the `bw` you installed. Each
   connection gets its own `bw` data directory under the IDE's system directory, so your own `bw` login and server setting stay

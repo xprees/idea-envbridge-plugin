@@ -184,7 +184,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q 1password-cli
           op --version
 
-      # Hosted secret managers (Doppler, 1Password) are tested only when their test accounts' credentials are set as repository
+      # Hosted secret managers (Doppler, 1Password, Bitwarden Secrets Manager) are tested only when their test accounts' credentials are set as repository
       # secrets; without them those tests skip. Secrets are not passed to pull requests from forks.
       - name: Run integration tests
         env:
@@ -193,6 +193,9 @@ jobs:
           ENVBRIDGE_IT_DOPPLER_CONFIG: ${{ vars.ENVBRIDGE_IT_DOPPLER_CONFIG }}
           ENVBRIDGE_IT_OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.ENVBRIDGE_IT_OP_SERVICE_ACCOUNT_TOKEN }}
           ENVBRIDGE_IT_OP_VAULT: ${{ vars.ENVBRIDGE_IT_OP_VAULT }}
+          ENVBRIDGE_IT_BWS_ACCESS_TOKEN: ${{ secrets.ENVBRIDGE_IT_BWS_ACCESS_TOKEN }}
+          ENVBRIDGE_IT_BWS_PROJECT: ${{ vars.ENVBRIDGE_IT_BWS_PROJECT }}
+          ENVBRIDGE_IT_BWS_SERVER_URL: ${{ vars.ENVBRIDGE_IT_BWS_SERVER_URL }}
         run: ./gradlew integrationTest
 
       - name: Server logs

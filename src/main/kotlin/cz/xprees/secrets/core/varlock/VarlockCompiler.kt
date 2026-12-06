@@ -139,6 +139,7 @@ class VarlockCompiler(
         if (positional.size > max) throw invalid(key, name, "expects at most $max arguments")
         if (provider == VarlockProvider.ONEPASSWORD && positional.isEmpty()) throw invalid(key, name, "expects an op:// reference")
         if (provider == VarlockProvider.BITWARDEN && positional.isEmpty()) throw invalid(key, name, "expects an item name or ID")
+        if (provider == VarlockProvider.BITWARDEN_SM && positional.isEmpty()) throw invalid(key, name, "expects a secret ID")
         // varlock's "static" value: a literal that isn't expanded (no $, or single-quoted)
         val first = (positional.firstOrNull() as? EnvSpecValue.Literal)?.takeIf { it.quote == "'" || '$' !in it.value }?.value
         val declared = instances[provider].orEmpty()

@@ -93,8 +93,8 @@ Every change in behaviour needs a test that fails without it.
   ```
 
   A behaviour a fake can't prove (an endpoint's real shape, an error a real server sends) belongs in an integration test too.
-- **Hosted secret managers** (Doppler, 1Password) can't run in Docker. Their integration tests (`DopplerIntegrationTest`,
-  `OnePasswordIntegrationTest`) run against a real test account when its credentials are set, and skip otherwise. Use a
+- **Hosted secret managers** (Doppler, 1Password, Bitwarden Secrets Manager) can't run in Docker. Their integration tests
+  (`DopplerIntegrationTest`, `OnePasswordIntegrationTest`, `BitwardenSecretsManagerIntegrationTest`) run against a real test account when its credentials are set, and skip otherwise. Use a
   dedicated test project / vault: the tests create and delete secrets there (and never touch anything else).
 
   | Variable (environment, or a repository secret / variable in CI) | Meaning |
@@ -103,6 +103,9 @@ Every change in behaviour needs a test that fails without it.
   | `ENVBRIDGE_IT_DOPPLER_PROJECT`, `ENVBRIDGE_IT_DOPPLER_CONFIG` (variables) | Test project and config (default `envbridge-it` / `dev`) |
   | `ENVBRIDGE_IT_OP_SERVICE_ACCOUNT_TOKEN` (secret) | 1Password service account token with read and write access to the test vault (CI then installs the `op` CLI) |
   | `ENVBRIDGE_IT_OP_VAULT` (variable) | Test vault name (default `EnvBridge IT`); `ENVBRIDGE_IT_OP_PATH` points to `op` if it isn't on PATH |
+  | `ENVBRIDGE_IT_BWS_ACCESS_TOKEN` (secret) | Bitwarden Secrets Manager machine account access token with read and write access to the test project |
+  | `ENVBRIDGE_IT_BWS_PROJECT` (variable) | Test project's ID or name |
+  | `ENVBRIDGE_IT_BWS_SERVER_URL` (variable) | Server (default the US cloud `https://vault.bitwarden.com`; `https://vault.bitwarden.eu`, or a self-hosted address); `ENVBRIDGE_IT_BWS_API_URL` / `ENVBRIDGE_IT_BWS_IDENTITY_URL` override its API and identity addresses |
 
   CI passes these to the *Integration tests* job only; pull requests from forks get no secrets, so those tests skip there.
 - Security behaviour (callback hardening, URL checks, masking, run configuration isolation) has tests. Keep them.

@@ -648,7 +648,7 @@ its `dist/plugin.cjs`, read, never run); nothing is copied. What each plugin reg
 | hashicorp-vault 2.1.2 | `vaultSecret`, `vaultToken` | `@initHcpVault` | `vaultToken` |
 | doppler 2.0.2 | `doppler`, `dopplerBulk` | `@initDoppler` | `dopplerServiceToken` |
 | aws-secrets 1.3.0 | `awsSecret`, `awsParam` (SSM Parameter Store) | `@initAws` | `awsAccessKey`, `awsSecretKey` |
-| bitwarden 2.0.3 | `bwp` (Password Manager, through `bw`); `bitwarden` (Secrets Manager, not mapped) | `@initBwp`; `@initBitwarden` | `bwSessionToken`; `bitwardenAccessToken`, `bitwardenSecretId`, `bitwardenOrganizationId` |
+| bitwarden 2.0.3 | `bwp` (Password Manager, through `bw`); `bitwarden` (Secrets Manager, HTTP API) | `@initBwp`; `@initBitwarden` | `bwSessionToken`; `bitwardenAccessToken`, `bitwardenSecretId`, `bitwardenOrganizationId` |
 
 Verified semantics, and what EnvBridge does with them:
 
@@ -668,6 +668,8 @@ Verified semantics, and what EnvBridge does with them:
 | `awsParam(...)` | SSM `GetParameter` (with decryption), names must start with `/`, `#key` / `key=` as `awsSecret` | **Unsupported, with its own message** (see below) |
 | `bwp("item")`, `bwp("item", field=)`, `bwp(id, "item")` | 1–2 args, 2 = static instance first; `bw get item <query> --nointeraction`: a GUID is an ID (`cipherService.get`), anything else `searchCiphersBasic` over non-deleted, non-archived items (every whitespace-separated term, lowercased and without accents, in the name, the subtitle (a login's username), a URI's host name or the notes, or ≥ 8 characters starting the ID); more than one result is an error. `extractBwItemField`: `password`, `username`, `notes`, `totp` (`login.totp`, the stored seed), `uri` (first) exactly, else the first custom field matching case-insensitively (`value ?? ""`); a missing one is an error. Default field `password` (also for `field=""`) | Same search and field rules (`BitwardenTree.search` / `varlockField`), on the decrypted vault of the Bitwarden connection (native or CLI backend). Differences: cards' and identities' subtitles and SSH key fingerprints aren't searched (not decrypted), archived items aren't left out, and a value an organization hides ("hide passwords") is refused. No item: `MISSING_SECRET`; several, or no such field: `INVALID_CALL` naming items (name, type, ID) and field names, never values |
 | `@initBwp(...)` | `id`, `sessionToken`, `masterPassword`, `sessionTtl`, `cacheTtl`, `appDataDir` (bw's data directory) | No server URL: the binding's connection, or a connection named like the instance. `sessionToken`, `masterPassword` are credentials (never read; inline values warned about); the rest ignored |
+| `bitwarden("<secret id>")`, `bitwarden(id, "<secret id>")` | 1–2 args, 2 = static instance first; the ID must be a UUID (else a schema error); `GET {apiUrl}/secrets/{id}` after the access-token login, the decrypted `value`; no `allowMissing` | Same, through the Bitwarden Secrets Manager connection (`bws`): the secret with that ID among those the machine account can read (one sync, `BwsClient.varlockItemField`). Not a UUID: `INVALID_CALL`; no such secret: `MISSING_SECRET`. Labelled with where the secret is, `bws://<project ID>/<key>` (`VarlockItemSearch.varlockItemReference`) |
+| `@initBitwarden(...)` | `id`, `accessToken` (required), `apiUrl` and `identityUrl` (static; default the US cloud), `cacheTtl` | `apiUrl` / `identityUrl` given: the Secrets Manager connection whose API / identity addresses (`BwsAuthMethods.urls`) are those, else `NO_CONNECTION`; neither: the binding's connection or one named like the instance (the plugin's US-cloud default isn't enforced, so an EU or self-hosted connection works without repeating its URLs). `accessToken` is a credential, never read |
 | `opLoadEnvironment`, `infisicalBulk(path=, tag=)`, `dopplerBulk()` | Return a JSON object for `@setValuesBulk(…)` | `BULK` with a message per function (see below); as an item value `UNSUPPORTED` / `BULK_ONLY` |
 
 **`awsParam()` (decision).** Refused at launch with "`awsParam()` reads AWS Systems Manager Parameter Store, which EnvBridge
@@ -685,10 +687,11 @@ a half-right version would put the wrong secret into a process. The refusal now 
 `dopplerBulk()` → `doppler()` or `doppler://*`; `opLoadEnvironment()` → 1Password Environments aren't read, use `op(…)`.
 `@setValuesBulk(…, enabled=false)` is skipped (varlock loads nothing either).
 
-**Plugin data types.** `EnvSpecType.PLUGIN` holds the eight types with the plugins' flags and checks: sensitive and internal
+**Plugin data types.** `EnvSpecType.PLUGIN` holds the plugins' types with the plugins' flags and checks: sensitive and internal
 `opServiceAccountToken` (must start with `ops_`), `opConnectToken`, `infisicalClientSecret`, `vaultToken`, `dopplerServiceToken`;
 public `infisicalClientId`, `awsAccessKey` (20 characters `A-Z0-9`); sensitive `awsSecretKey` (40 characters); sensitive and
-internal `bwSessionToken` (non-empty). As in varlock, a
+internal `bwSessionToken` (non-empty) and `bitwardenAccessToken` (`0.<id>.<secret>:<key>`, checked as loosely as the plugin
+does); public `bitwardenSecretId` and `bitwardenOrganizationId` (UUIDs). As in varlock, a
 type's sensitivity ranks below `@sensitive` / `@public` and above `@defaultSensitive`, and its `internal` below `@internal`
 (`EnvSpecLayers`), so `DOPPLER_TOKEN` typed `dopplerServiceToken` is masked and not handed to the process.
 
@@ -726,6 +729,7 @@ type's sensitivity ranks below `@sensitive` / `@public` and above `@defaultSensi
   | `op(ref)` | the `op://` text, `?connection=` added for a mapped instance; `OnePasswordGrammar` refuses `?attribute=otp` |
   | `doppler([name])` | `doppler://config:NAME?project=project` |
   | `awsSecret([ref], key=)` | `aws-sm://namePrefix+name#key`; a key with a dot also carries `Mapped.jsonPath` (tried when no top-level key has the whole name); without a key `#*`: a plain-string secret (one key named like the name's last segment) gives its string, otherwise the JSON of the fields |
+  | `bitwarden(secretId)` | `bws://<id>` for the connection only; `Mapped.itemSearch` = (id, `value`), read like `bwp()` through `VarlockItemSearch` (`BwsClient`) |
   | `bwp(query, field=)` | `bw://query/field` as a label only (connection, sources, launch summary); `Mapped.itemSearch` carries query and field, and the launch asks the connection's client (`VarlockItemSearch`, implemented by `BitwardenClient`) instead of listing a scope, since a Bitwarden reference names a place while `bwp()` searches, and `totp` is a code in a reference but the seed in varlock. A query with `/` can't be a segment and is refused (use the ID) |
 
   `allowMissing` (call, else instance; varlock truthiness) only for `infisical()` and `op()` (`VarlockProvider.allowMissing`);
@@ -821,6 +825,9 @@ missing files; `@currentEnv` precedence; the mode off; inline credentials; edito
 and URI host plus username, every built-in field, the stored TOTP seed, custom fields ignoring case, a named instance,
 `bwSessionToken` masked and internal and never sent; no item, several items, a missing field and a query with `/`),
 `BitwardenGrammarTest` (bw's search and the plugin's field rules on a vault),
+`VarlockBwsPlatformTest` (`bitwarden()` against `MockBws`: by ID in a project and without one, an upper-case ID, a named
+instance, `bitwardenAccessToken` masked and internal and never sent, `apiUrl` / `identityUrl` choosing the connection and an
+unknown one refused; an unknown ID, a non-UUID and no argument),
 `VarlockProvidersPlatformTest` (`doppler()` with instances against `MockDoppler`, `dopplerServiceToken` masked and internal;
 `awsSecret()` names, `#key`, `key=`, nested and dotted keys, plain and whole secrets, `namePrefix`, region mismatch and a
 `{env}/{project}` name layout against `MockAwsSecretsManager`; `awsParam()`, `vaultToken()` and the bulk loaders' messages,
@@ -1614,15 +1621,11 @@ those above; only where the decrypted vault comes from differs. Verified with `@
 `<web vault>/#/vault?itemId=<id>` for an item and its values. The web vault is `vault.bitwarden.com` / `vault.bitwarden.eu`
 for the clouds, the base URL otherwise.
 
-### varlock (follow-up)
+### varlock
 
-`@varlock/bitwarden-plugin` 2.0.3 has two parts: `@initBitwarden` + `bitwarden(secretId)` read **Bitwarden Secrets Manager**
-(machine-account access tokens, secrets by UUID), a separate product and API that this provider doesn't cover; `@initBwp` +
-`bwp("item", field=…)` read the Password Manager vault through `bw get item`. varlock compatibility mode doesn't map either yet:
-like any function of a plugin it doesn't know, they don't resolve at launch. Mapping `bwp()` to a `bw://` connection is the natural
-follow-up: the item query is a name or ID searched across the whole vault (not a folder path), the field defaults to
-`password`, and `bwp(…, field=totp)` returns the stored **seed**, where `bw://…/totp` gives the current code, so the mapping
-has to keep varlock's meaning. `appDataDir` / `sessionToken` / `masterPassword` would select or bypass the connection.
+`@varlock/bitwarden-plugin` 2.0.3 has two parts: `@initBwp` + `bwp("item", field=…)` read the Password Manager vault through
+`bw get item` and map to this provider; `@initBitwarden` + `bitwarden(secretId)` read **Bitwarden Secrets Manager** and map to
+the `bws` provider (below). See *varlock compatibility mode* for both.
 
 ### Tests
 
@@ -2226,6 +2229,133 @@ custom addresses get none.
 - Secrets replicated to other regions are read from the connection's region only; replica-region writes are refused by AWS
   and come back as CONFIGURATION with AWS's message.
 
+## Seventh provider: Bitwarden Secrets Manager
+
+Bitwarden Secrets Manager is Bitwarden's product for application secrets: an organization's secrets, grouped in projects, read
+by **machine accounts** with **access tokens**. It shares Bitwarden's servers, encryption format and web app with the password
+vault, but not its data model, its sign-in or its API, so it is its own provider (`bws/`: `BwsProvider`, `BwsClient`,
+`BwsAccessToken`, `BwsGrammar`), reusing the vault provider's HTTP client (`BitwardenApi`), URLs (`BitwardenUrls`) and
+cryptography (`BitwardenCrypto`, `SymmetricKey`). Like the SDK (`bitwarden-sm`, which `bws` and the official integrations use),
+it decrypts in the IDE.
+
+**Scope:** reading, injecting and writing at parity with the other providers; varlock's `bitwarden(id)`.
+
+### Model mapping
+
+| EnvBridge | Secrets Manager |
+|---|---|
+| Connection | A machine account (its access token) on the US cloud, the EU cloud or a self-hosted server; the token names the organization |
+| Project | A project, by ID (`slug` = ID); its name for display and references. Secrets given to the machine account without a project: pseudo-project `-` (*(no project)*), read-only for creation |
+| Environment | None in Secrets Manager: one, `default` (`BwsProvider.ENVIRONMENT`, `switchesEnvironments = false`) |
+| Folder | None: always `/` |
+| Secret (key = value) | A secret: key, value, note (the comment). Keys are unique per project only by convention |
+
+**Why one environment per project.** Secrets Manager has no environments, and projects are both its grouping and its access
+unit: a machine account is granted projects. Teams that separate environments do it with projects (`Backend prod`,
+`Backend dev`) and a machine account per deployment. Mapping projects to environments of one EnvBridge project was considered and
+rejected: no project relation says which projects belong together, a naming convention would be guessed, and the bound "project"
+would then span projects a machine account may partly not read. So a project is a project; binding picks the one a developer
+works with, and other projects are named in the reference (`bws://Backend dev/KEY`), which *only the bound project* restricts as
+for other providers. The environment switcher is hidden (`switchesEnvironments = false`).
+
+**Duplicate keys.** Secrets Manager allows two secrets with the same key in a project. Reads take the oldest (`creationDate`),
+the tool window's listing note names the duplicates (`listingNote`), and writes to such a key fail with CONFIGURATION, naming the
+secrets' IDs, since EnvBridge can't tell which one is meant.
+
+### References: `bws://`
+
+`bws://KEY` (the bound project), `bws://<project>/KEY`, `bws://<project>/*` and `bws://*` (scope imports; `**` is the same as `*`),
+`?connection=`. At most two segments, since there are no folders; a `/`, a leading or trailing space, `%`, `?`, `#` or `*` alone in
+a key or project name is percent-encoded (`BwsGrammar.encode`; inner spaces stay, `allowsSpaces`). Projects are an ID or a name:
+an ID first, then the exact name, then the name ignoring case when that names one (`namesIgnoreCase`); several matches are a
+CONFIGURATION error listing names and IDs. Completion offers projects by name (by ID when the name needs encoding), then keys.
+
+**Why its own scheme.** `bw://` belongs to the password vault and means `container/…/item/field`; Secrets Manager's
+`project/key` would be ambiguous inside it (is `bw://Backend/DB_PASSWORD` item *Backend*'s custom field or project *Backend*'s
+secret?) and would tie two unrelated sign-ins to one connection type. `bws` is the name of Bitwarden's own Secrets Manager CLI,
+so it reads as what it is, and it keeps every scheme one provider.
+
+### Protocol (from the SDK: `bitwarden-core` / `bitwarden-crypto` / `bitwarden-sm` 4.0.0 and `bitwarden-api-api` 4.0.0)
+
+- **Access token** `0.<access token ID>.<client secret>:<encryption key>` (`BwsAccessToken`, as `AccessToken::from_str`):
+  version `0`, the ID a UUID, the encryption key 16 bytes of base64 (padding optional). Errors never repeat the token. The
+  connection dialog validates the format (`AuthOption.validate`).
+- **Token key**: `derive_shareable_key(encryption key, "accesstoken", "sm-access-token")`: PRK = HMAC-SHA256 keyed with
+  `bitwarden-accesstoken` over the 16 bytes, then HKDF-Expand(PRK, info, 64) = encryption key (32) ‖ MAC key (32).
+- **Login**: `POST <identity>/connect/token`, form `scope=api.secrets`, `client_id=<ID>`, `client_secret`,
+  `grant_type=client_credentials`. The answer has `access_token` (a JWT whose `organization` claim is the organization's ID),
+  `expires_in` and `encrypted_payload`, a type 2 EncString under the token key whose plaintext is `{"encryptionKey": "<base64 of
+  the 64-byte organization key>"}`. There is no refresh token: renewal repeats the login. 400 / 401 mean a revoked, expired or
+  wrong token (AUTH_REQUIRED).
+- **Reads**: `GET /organizations/{org}/projects` (`data[]` with encrypted `name`) and `GET /organizations/{org}/secrets/sync`
+  (`{hasChanges, secrets: {data: [{id, key, value, note, creationDate, projects: [{id}]}]}}`, every secret the machine account
+  can read, values included); later syncs pass `lastSyncedDate` and an answer with `hasChanges = false` keeps what was read.
+  Every EncString is MAC-checked (constant time) before decryption; type 0 and unknown types are refused (`BitwardenCrypto`).
+  A secret or project name that can't be decrypted is left out (or shown by ID) and named in the listing note.
+- **Writes**: `POST /organizations/{org}/secrets` `{key, value, note, projectIds}`; `PUT /secrets/{id}` with the same plus
+  `valueChanged`; `POST /secrets/delete` with a JSON array of IDs, answered per ID (`data[{id, error}]`; an error fails the
+  delete with its message). Key, value and note are always type 2 under the organization key; key and note are trimmed, as the
+  SDK does. Limits checked before sending: key 1–500 characters, value 1–25,000.
+- **Addresses**: US cloud `identity.bitwarden.com` / `api.bitwarden.com`, EU `identity.bitwarden.eu` / `api.bitwarden.eu`,
+  self-hosted `<base>/identity` / `<base>/api` (`BitwardenUrls.of`); the *Identity URL* / *API URL* options override either
+  (`BwsAuthMethods.urls`).
+
+### Sign-in and session
+
+One method, `access-token`. The access token is the connection's secret option (`CredentialVault` slot `option.accessToken`),
+never in settings XML, logs, URLs, argv or messages. After a login the session (`SLOT_SESSION`, a `TokenSet`) holds the JWT, its
+expiry, a display label with the token's ID prefix and the organization's ID, and the decrypted organization key (base64), so a
+restarted IDE reads without logging in again. A request with an expired session logs in first; a 401 logs in again once and
+retries. Sign In forgets the cached sync and logs in now. **Sign Out removes the session and the access token**, like Doppler's
+token method. The auth method's description says all this (`auth.bws.token.description`).
+
+### Fewer requests
+
+Clients are created per operation, so the last sync is kept per connection in `BwsMemory` (decrypted, in memory only):
+a launch reuses it for 10 seconds (`REUSE_MS`), browsing and the keys index for 10 minutes (`BROWSE_MS`); after that a fresh read
+asks `secrets/sync?lastSyncedDate=` and keeps the state when nothing changed. One sync serves every project. Writes forget it.
+
+### Writes
+
+| Action | Request |
+|---|---|
+| New secret | `POST` with the project; refused in *(no project)* (a machine account creates in a project), for a key the project has, and for an empty value |
+| Edit | `PUT` with the new value, the note (the comment; unchanged when not given) and a new key when renamed (refused when the project has that key); `valueChanged` as the SDK sends it |
+| Delete | `POST /secrets/delete` with the one ID |
+| Move | `PUT` with the destination project: the secret keeps its ID, value and note. A destination key needs *Overwrite*, which deletes the destination's secret after the move. Copy uses the default (create at the destination) |
+
+A machine account with read-only access gets Bitwarden's refusal (shown as is).
+
+### Dashboard
+
+`<web app>/#/sm/<organization>/projects/<project>/secrets` (the organization from the stored session; `#/sm` before the first
+sign-in). The path follows the web app's routes; it wasn't checked against a live account.
+
+### Tests
+
+- `BwsTest`: the SDK's vectors for `derive_shareable_key` (with and without info), the access token (ID, secret, derived key,
+  optional padding; version 1, a missing key, a missing version, a bad ID, a short key and non-base64 refused without repeating the
+  token), the SDK's login `encrypted_payload` and its encrypted secret (key, value and note "TEST"), a tampered MAC; the grammar.
+- `MockBws`: a self-hosted layout speaking the login, projects, sync (with `lastSyncedDate`), create, update and delete, with
+  real encryption. Its organization, key and one secret are the SDK's test vector, served as recorded. `BwsPlatformTest`:
+  registration and URLs, sign-in with the SDK's token (nothing of the token's key sent, the session without the access token),
+  projects and secrets decrypted (the SDK's secret in *(no project)*), projects by ID / name / case, a generated token, missing,
+  refused and malformed tokens, Sign Out, re-login on a 401 and on expiry, sync reuse and `lastSyncedDate`, writes encrypted as
+  type 2, refusals before any request, read-only projects, move with and without overwrite, duplicate keys, the dashboard link,
+  launches.
+- `VarlockBwsPlatformTest` and `VarlockTest` for `bitwarden()`; `VarlockEditorPlatformTest` for the plugin's editor support.
+- `BitwardenSecretsManagerIntegrationTest` (opt-in, `OptionalAccountTests`): with `ENVBRIDGE_IT_BWS_ACCESS_TOKEN` and
+  `ENVBRIDGE_IT_BWS_PROJECT` (optionally `ENVBRIDGE_IT_BWS_SERVER_URL`, `…_API_URL`, `…_IDENTITY_URL`) it lists the project and
+  creates, reads, renames, resolves (also by ID) and deletes a secret on a real account; it skips otherwise.
+
+### Known limits and unverified assumptions
+
+- Checked against the SDK's sources and test vectors and a mock, not a live Bitwarden account (the opt-in test exists for that).
+  Vaultwarden doesn't implement Secrets Manager.
+- The sync endpoint's `hasChanges = false` answer is assumed to carry no secrets (the SDK treats it so).
+- Secrets in several projects (the API allows a list) are shown in the first; a move sets one project.
+- Creating or deleting projects, and machine-account management, aren't supported.
+
 ## Threat model (summary)
 
 | Threat | Mitigation |
@@ -2239,6 +2369,7 @@ custom addresses get none.
 | Plaintext transport | `https://` required, except loopback. The IDE's proxy and certificate settings apply (self-hosted CAs). |
 | Accidental production use | Prod guard (M3) for launches and for creating secrets in production-like environments; no edits or deletes. |
 | Bitwarden master password or vault key exposed | The master password is asked for in a password dialog, handled as a char array, wiped after derivation and never stored; only the decrypted user key and tokens are kept, in PasswordSafe (as Bitwarden's "stay unlocked"), and removed on Sign Out; the decrypted vault lives in memory only. KDF parameters from the server are bounded. |
+| Bitwarden Secrets Manager access token or organization key exposed | The access token lives in PasswordSafe only; only its ID and client secret are sent (to the identity server), its encryption key never leaves the IDE; parse errors never repeat it. The session (JWT and decrypted organization key) is in PasswordSafe, decrypted secrets in memory only; Sign Out removes all of it. |
 | Tampered or downgraded Bitwarden ciphertext | The HMAC is checked in constant time before decryption; EncString type 0 (no MAC) and unknown types are refused; writes are always type 2 with a fresh IV. |
 | Secrets on child process command lines (1Password CLI) | Tokens go only into the child's environment; values written go on stdin as item JSON (never `field=value` assignments); argv carries names and flags only; inherited `OP_*` credentials are removed. |
 | AWS credentials leaking through signing or the CLI | The secret access key only computes the SigV4 signature and is never sent; `aws configure export-credentials` gets only the profile name on argv, its stdout (credentials) is parsed in memory and never logged; profile credentials are read at use time, never copied to settings or PasswordSafe. |

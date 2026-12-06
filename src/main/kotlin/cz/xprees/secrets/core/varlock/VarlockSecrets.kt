@@ -51,8 +51,10 @@ object VarlockSecrets {
         val itemSearch: ItemSearch? = null,
     )
 
-    /** `bwp(query, field=…)`: what `bw get item` is asked for, and the field the plugin reads from it. */
+    /** `bwp(query, field=…)`: what `bw get item` is asked for, and the field the plugin reads from it (`bitwarden(id)`: the ID, `value`). */
     data class ItemSearch(val query: String, val field: String)
+
+    private val UUID_PATTERN = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
     /** varlock's truthiness of an evaluated argument as text (`allowMissing=forEnv(dev)`): undefined, `false` and "" are false. */
     private fun truthy(text: String?): Boolean = text != null && text != "" && text != "false"
@@ -154,6 +156,15 @@ object VarlockSecrets {
                 "bw://" + ReferenceSyntax.encodeSegment(query) + "/" + ReferenceSyntax.encodeSegment(field) +
                     ReferenceSyntax.formatQuery(listOfNotNull(connection?.let { "connection" to it }))
             }
+
+            VarlockProvider.BITWARDEN_SM -> {
+                // bitwarden(secretId): the plugin reads GET /secrets/{id}, so the secret is found by its ID wherever it is
+                val id = args.getOrNull(0).orEmpty().trim()
+                require(id.isNotEmpty()) { "expects a secret ID" }
+                require(UUID_PATTERN.matches(id)) { "expects a secret ID (a UUID, as Bitwarden shows it), not \"$id\"" }
+                itemSearch = ItemSearch(id.lowercase(), "value")
+                "bws://" + id.lowercase() + ReferenceSyntax.formatQuery(listOfNotNull(connection?.let { "connection" to it }))
+            }
         }
         val reference = SecretReference.parse(text, listOf(provider.scheme)) ?: throw IllegalArgumentException("is not a ${provider.scheme} reference")
         // A function's allowMissing wins over its instance's (also allowMissing=false); only Infisical and 1Password have it
@@ -243,6 +254,9 @@ object VarlockSecrets {
                 fn("bwp", listOf(quote(item)) + if (key == "password") emptyList() else listOf("field=" + quote(key)))
             }
 
+            // bitwarden() names a secret by its ID, which a bws:// reference (a project and a key) doesn't carry
+            VarlockProvider.BITWARDEN_SM.scheme -> null
+
             else -> null
         }
     }
@@ -297,7 +311,7 @@ object VarlockSecrets {
         val connection = secret.instance.takeIf { it != DEFAULT_INSTANCE }
         val mapped = runCatching { map(secret.provider, itemKey, args, named, init, connection) }.getOrNull() ?: return null
         // Whole secrets and AWS dotted keys (perhaps a path into nested JSON) aren't a single listed secret; bwp() searches the
-        // vault instead of naming a place
+        // vault instead of naming a place, bitwarden() an ID
         if (mapped.whole || mapped.jsonPath != null || mapped.itemSearch != null) return null
         return Found(itemKey, secret.provider, secret.instance, call.range.first, call.range.last + 1, mapped.reference, init)
     }
