@@ -7,7 +7,7 @@ import cz.xprees.secrets.core.reference.SecretReference
  * The varlock plugins whose secret functions EnvBridge resolves itself, through its own connections. Verified against the
  * published packages (README and `dist/plugin.cjs`): varlock 1.25.0 with `@varlock/1password-plugin` 2.0.7,
  * `@varlock/infisical-plugin` 2.1.3, `@varlock/hashicorp-vault-plugin` 2.1.2, `@varlock/doppler-plugin` 2.0.2 and
- * `@varlock/aws-secrets-plugin` 1.3.0. Nothing of the plugins is loaded or run.
+ * `@varlock/aws-secrets-plugin` 1.3.0 and `@varlock/bitwarden-plugin` 2.0.3. Nothing of the plugins is loaded or run.
  *
  * @property scheme the EnvBridge reference scheme the function maps to
  * @property initDecorator the root decorator that declares an instance (`@initInfisical(…)`)
@@ -71,6 +71,14 @@ enum class VarlockProvider(
         setOf("sessionToken", "masterPassword"),
         setOf("sessionTtl", "cacheTtl", "appDataDir"), setOf("field"), allowMissing = false,
     ),
+
+    /**
+     * The same plugin's Secrets Manager half: `bitwarden(secretId)` with `@initBitwarden(accessToken=…, apiUrl=…, identityUrl=…)`.
+     * The secret is named by its ID (a UUID), in any project the machine account may read ([VarlockItemSearch]). An instance
+     * with `apiUrl=` / `identityUrl=` uses the Secrets Manager connection with those addresses; otherwise the binding's or the
+     * one named like the instance.
+     */
+    BITWARDEN_SM("bws", "initBitwarden", setOf("bitwarden"), 2, setOf("apiUrl", "identityUrl"), setOf("accessToken"), setOf("cacheTtl"), emptySet(), allowMissing = false),
     ;
 
     /** Every argument of [initDecorator], in the order the editor offers them (`id` first). */
@@ -91,7 +99,7 @@ enum class VarlockProvider(
         fun ofInit(name: String): VarlockProvider? = entries.firstOrNull { it.initDecorator == name }
 
         /** Credential arguments that carry a secret itself (warned about when written inline), not just an identifier. */
-        val SECRET_CREDENTIALS = setOf("clientSecret", "oidcToken", "token", "secretId", "connectToken", "serviceToken", "secretAccessKey", "sessionToken", "masterPassword")
+        val SECRET_CREDENTIALS = setOf("clientSecret", "oidcToken", "token", "secretId", "connectToken", "serviceToken", "secretAccessKey", "sessionToken", "masterPassword", "accessToken")
     }
 }
 
@@ -107,6 +115,12 @@ interface VarlockItemSearch {
      * @throws cz.xprees.secrets.core.provider.SecretProviderException when several items match or the item has no such value
      */
     fun varlockItemField(query: String, field: String, fresh: Boolean): String?
+
+    /**
+     * Where the item [query] found in the last [varlockItemField] lives, as a reference of this provider (labels and the launch
+     * summary), or null to label it with the call's own reference. No I/O.
+     */
+    fun varlockItemReference(query: String, field: String): SecretReference? = null
 }
 
 /** The instance a function names when it names none (varlock's own name for it). */

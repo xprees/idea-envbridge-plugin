@@ -241,6 +241,22 @@ class VarlockEditorPlatformTest : BasePlatformTestCase() {
         assertThat(myFixture.lookupElementStrings).contains("bwSessionToken")
     }
 
+    fun `test the Bitwarden plugin's Secrets Manager half is known`() {
+        val id = "15744a66-341a-4c62-af50-af960166b6bc"
+        myFixture.configureByText(".env.schema", "# @plugin(@varlock/bitwarden-plugin)\n# @initBitwarden(accessToken=\$T)\n# ---\n# @type=bitwardenAccessToken\nT=\nA=bitwarden(\"$id\")\n")
+        assertThat(problems().joinToString("\n")).doesNotContain("Bitwarden Secrets Manager plugin", "Unknown function bitwarden()")
+        myFixture.configureByText(".env.schema", "# ---\nA=bitwarden(\"$id\")\n")
+        assertThat(problems()).contains(
+            "bitwarden() comes from the Bitwarden Secrets Manager plugin, which no header loads: add @plugin(…) and @initBitwarden(…) to the header of .env.schema",
+        )
+        myFixture.configureByText(".env.schema", "# @initBitwarden(<caret>)\n# ---\n")
+        myFixture.completeBasic()
+        assertThat(myFixture.lookupElementStrings).contains("id=", "accessToken=", "apiUrl=", "identityUrl=", "cacheTtl=")
+        myFixture.configureByText(".env.schema", "# @type=<caret>\nA=1\n")
+        myFixture.completeBasic()
+        assertThat(myFixture.lookupElementStrings).contains("bitwardenAccessToken", "bitwardenSecretId", "bitwardenOrganizationId")
+    }
+
     fun `test plugin init parameters and data types are completed`() {
         myFixture.configureByText(".env.schema", "# @initDoppler(project=backend, <caret>)\n# ---\n")
         myFixture.completeBasic()

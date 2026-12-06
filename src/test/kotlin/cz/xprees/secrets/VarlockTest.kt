@@ -2,6 +2,7 @@ package cz.xprees.secrets
 
 import cz.xprees.secrets.aws.AwsGrammar
 import cz.xprees.secrets.bitwarden.BitwardenGrammar
+import cz.xprees.secrets.bws.BwsGrammar
 import cz.xprees.secrets.core.envspec.EnvSpecParser
 import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.reference.SecretReference
@@ -35,11 +36,12 @@ class VarlockTest {
         SecretReference.grammarOverrides["doppler"] = DopplerGrammar
         SecretReference.grammarOverrides["aws-sm"] = AwsGrammar
         SecretReference.grammarOverrides["bw"] = BitwardenGrammar
+        SecretReference.grammarOverrides["bws"] = BwsGrammar
     }
 
     @After
     fun reset() {
-        listOf("vault", "op", "doppler", "aws-sm", "bw").forEach { SecretReference.grammarOverrides.remove(it) }
+        listOf("vault", "op", "doppler", "aws-sm", "bw", "bws").forEach { SecretReference.grammarOverrides.remove(it) }
     }
 
     private fun item(text: String) = EnvSpecParser.parse(text).items.last()
@@ -309,6 +311,29 @@ class VarlockTest {
         assertThat(VarlockSecrets.call(ref("bw://**"), "X")).isNull()
         // The editor leaves bwp() out: it searches the vault, it doesn't name a place the keys index knows
         assertThat(VarlockSecrets.find("# @initBwp()\n# ---\nPW=bwp(\"Database\")\n")).isEmpty()
+    }
+
+    @Test
+    fun `bitwarden maps a secret ID to a search by ID, and isn't written back`() {
+        fun call(line: String, instances: Map<VarlockProvider, Set<String>> = emptyMap()) = (expr(line, instances) as VarlockExpr.Secret).call
+        val id = "15744a66-341a-4c62-af50-af960166b6bc"
+        // bitwarden(secretId) / bitwarden(id, secretId): @varlock/bitwarden-plugin 2.0.3, Secrets Manager
+        assertThat(call("K=bitwarden(\"$id\")").let { it.provider to it.positional }).isEqualTo(VarlockProvider.BITWARDEN_SM to listOf(VarlockExpr.Text(id)))
+        assertThat(call("K=bitwarden(prod, \"$id\")", mapOf(VarlockProvider.BITWARDEN_SM to setOf("prod"))).instance).isEqualTo("prod")
+        assertThat(problem("K=bitwarden()").args).containsExactly("bitwarden()", "expects a secret ID")
+        assertThat(problem("K=bitwarden(a, b, c)").args).containsExactly("bitwarden()", "expects at most 2 arguments")
+
+        val mapped = map(VarlockProvider.BITWARDEN_SM, " ${id.uppercase()} ", connection = "Work")
+        assertThat(mapped.itemSearch).isEqualTo(VarlockSecrets.ItemSearch(id, "value"))
+        assertThat(mapped.reference.format()).isEqualTo("bws://$id?connection=Work")
+        assertThatThrownBy { map(VarlockProvider.BITWARDEN_SM, "DB_PASSWORD") }.hasMessageContaining("expects a secret ID (a UUID")
+        assertThatThrownBy { map(VarlockProvider.BITWARDEN_SM, "") }.hasMessage("expects a secret ID")
+        // A bws:// reference names a project and a key, not the ID bitwarden() needs; the editor leaves bitwarden() out too
+        assertThat(VarlockSecrets.call(SecretReference.parse("bws://Backend/DB_PASSWORD", listOf("bws"))!!, "X")).isNull()
+        assertThat(VarlockSecrets.find("# @initBitwarden(accessToken=\$T)\n# ---\nT=\nPW=bitwarden(\"$id\")\n")).isEmpty()
+        // The access token is a credential: never read, warned about when inline
+        assertThat(VarlockProvider.BITWARDEN_SM.credentialArgs).contains("accessToken")
+        assertThat(VarlockProvider.SECRET_CREDENTIALS).contains("accessToken")
     }
 
     @Test

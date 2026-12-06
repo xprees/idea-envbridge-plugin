@@ -1,6 +1,10 @@
 package cz.xprees.secrets.integration
 
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import cz.xprees.secrets.bitwarden.BitwardenUrls
+import cz.xprees.secrets.bws.BwsAuthMethods
+import cz.xprees.secrets.bws.BwsClient
+import cz.xprees.secrets.bws.BwsProvider
 import cz.xprees.secrets.core.auth.CredentialVault
 import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.model.SecretScope
@@ -202,5 +206,76 @@ class OnePasswordIntegrationTest : OptionalAccountTests() {
             process.inputStream.readAllBytes()
             process.waitFor(60, TimeUnit.SECONDS)
         }
+    }
+}
+
+/**
+ * Bitwarden Secrets Manager (bitwarden.com, or a self-hosted server). Needs a machine account that can read and write a test
+ * project:
+ * - `ENVBRIDGE_IT_BWS_ACCESS_TOKEN`: the machine account's access token
+ * - `ENVBRIDGE_IT_BWS_PROJECT`: the test project's ID (or its name)
+ * - `ENVBRIDGE_IT_BWS_SERVER_URL` (default the US cloud, `https://vault.bitwarden.com`; `https://vault.bitwarden.eu` for the
+ *   EU cloud, or a self-hosted server's address); `ENVBRIDGE_IT_BWS_API_URL` / `ENVBRIDGE_IT_BWS_IDENTITY_URL` override its
+ *   API and identity addresses
+ */
+class BitwardenSecretsManagerIntegrationTest : OptionalAccountTests() {
+    override val required = listOf("ENVBRIDGE_IT_BWS_ACCESS_TOKEN", "ENVBRIDGE_IT_BWS_PROJECT")
+    override val secretKeys = listOf(BwsAuthMethods.OPTION_ACCESS_TOKEN)
+
+    private val bwsProject get() = IntegrationEnv.require("ENVBRIDGE_IT_BWS_PROJECT")
+
+    private fun connection() = register(
+        SecretConnection(
+            id = "it-bws-${System.nanoTime()}",
+            providerId = BwsProvider.ID,
+            name = "Bitwarden Secrets Manager IT",
+            baseUrl = IntegrationEnv.get("ENVBRIDGE_IT_BWS_SERVER_URL") ?: BitwardenUrls.US,
+            authMethodId = BwsAuthMethods.ACCESS_TOKEN,
+            options = listOfNotNull(
+                IntegrationEnv.get("ENVBRIDGE_IT_BWS_API_URL")?.let { BwsAuthMethods.OPTION_API_URL to it },
+                IntegrationEnv.get("ENVBRIDGE_IT_BWS_IDENTITY_URL")?.let { BwsAuthMethods.OPTION_IDENTITY_URL to it },
+            ).toMap(),
+        ),
+        mapOf(BwsAuthMethods.OPTION_ACCESS_TOKEN to IntegrationEnv.require("ENVBRIDGE_IT_BWS_ACCESS_TOKEN")),
+    )
+
+    fun `test signs in and lists the project`() {
+        if (!available()) return
+        val client = SecretsService.getInstance().client(connection())
+        val project = client.listProjects().firstOrNull { it.id == bwsProject || it.name == bwsProject }
+        assertThat(project).describedAs("Secrets Manager project $bwsProject (give the machine account access to it)").isNotNull()
+        assertThat(project!!.environments.map { it.slug }).containsExactly(BwsProvider.ENVIRONMENT)
+        client.listSecrets(SecretScope(project.id, BwsProvider.ENVIRONMENT))
+    }
+
+    fun `test a secret is created, read, renamed, resolved in a launch and by ID, and deleted`() {
+        if (!available()) return
+        val connection = connection()
+        val service = SecretsService.getInstance()
+        val projectId = service.client(connection).listProjects().first { it.id == bwsProject || it.name == bwsProject }.id
+        val scope = SecretScope(projectId, BwsProvider.ENVIRONMENT)
+        val key = uniqueName("ENVBRIDGE_IT")
+        val renamed = "${key}_RENAMED"
+        try {
+            service.createSecret(connection, scope, key, SecretValue("first"), "created by the EnvBridge integration test")
+            val created = service.secrets(connection, scope, fresh = true).single { it.key == key }
+            assertThat(created.value.reveal()).isEqualTo("first")
+            assertThat(created.comment).isEqualTo("created by the EnvBridge integration test")
+            service.updateSecret(connection, scope, key, SecretValue("second"), newKey = renamed)
+            val changed = service.secrets(connection, scope, fresh = true).single { it.key == renamed }
+            assertThat(changed.value.reveal()).isEqualTo("second")
+            assertThat(changed.id).isEqualTo(created.id)
+            assertThatThrownBy { service.createSecret(connection, scope, renamed, SecretValue("x")) }.isInstanceOf(SecretProviderException::class.java)
+
+            bind(connection, projectId)
+            val resolver = LaunchSecretResolver.getInstance(project)
+            assertThat(resolver.resolve(resolver.plan(mapOf("VALUE" to "bws://$renamed"))).environment).containsEntry("VALUE", "second")
+            // varlock's bitwarden(id) reads the same secret by its ID
+            assertThat((service.client(connection) as BwsClient).varlockItemField(created.id, "value", fresh = true)).isEqualTo("second")
+        } finally {
+            runCatching { service.deleteSecrets(connection, scope, listOf(key)) }
+            runCatching { service.deleteSecrets(connection, scope, listOf(renamed)) }
+        }
+        assertThat(service.secrets(connection, scope, fresh = true).map { it.key }).doesNotContain(key, renamed)
     }
 }
