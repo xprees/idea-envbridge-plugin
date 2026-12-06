@@ -80,8 +80,9 @@ Every change in behaviour needs a test that fails without it.
   `MockVault`, `MockDoppler`, `MockAwsSecretsManager`, `MockAwsSso`, `MockBitwarden`), never against a real instance.
 - **Integration tests** (`src/test/kotlin/.../integration/`, classes ending in `IntegrationTest`) run the providers and the launch
   path against real servers in Docker: HashiCorp Vault, OpenBao, a self-hosted Infisical, LocalStack (AWS Secrets Manager)
-  and Vaultwarden (Bitwarden; the test registers its own throwaway accounts and fills their vaults), seeded with throwaway test
-  data.
+  and Vaultwarden (Bitwarden; the test registers its own throwaway accounts and fills their vaults, and a second Vaultwarden over
+  HTTPS with a throwaway certificate serves the Bitwarden CLI tests), seeded with throwaway test data. The Bitwarden CLI tests
+  need `bw` (CI installs a pinned `@bitwarden/cli` with npm; locally `ENVBRIDGE_IT_BW_PATH` or `bw` on PATH) and skip without it.
   Doppler can't be self-hosted, so it has mock-based tests only.
   `./gradlew test` leaves them out; CI runs them in the *Integration tests* job. Locally:
 

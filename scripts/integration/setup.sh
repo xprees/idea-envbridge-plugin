@@ -10,6 +10,8 @@
 #   INFISICAL_URL_IT  a fresh, not yet bootstrapped Infisical          (default http://127.0.0.1:8080)
 #   LOCALSTACK_URL_IT LocalStack with Secrets Manager                   (default http://127.0.0.1:4566)
 #   VAULTWARDEN_URL_IT Vaultwarden with sign-ups open                   (default http://127.0.0.1:8180)
+#   VAULTWARDEN_TLS_URL_IT  the same over HTTPS, for the Bitwarden CLI     (default https://127.0.0.1:8543)
+#   VAULTWARDEN_CA_IT  its certificate                                  (default build/integration/vaultwarden-tls/cert.pem)
 #
 # Only throwaway test credentials are involved; nothing here is a real secret.
 set -euo pipefail
@@ -22,6 +24,8 @@ OPENBAO_TOKEN_IT=${OPENBAO_TOKEN_IT:-root-token}
 INFISICAL_URL_IT=${INFISICAL_URL_IT-http://127.0.0.1:8080}
 LOCALSTACK_URL_IT=${LOCALSTACK_URL_IT-http://127.0.0.1:4566}
 VAULTWARDEN_URL_IT=${VAULTWARDEN_URL_IT-http://127.0.0.1:8180}
+VAULTWARDEN_TLS_URL_IT=${VAULTWARDEN_TLS_URL_IT-https://127.0.0.1:8543}
+VAULTWARDEN_CA_IT=${VAULTWARDEN_CA_IT-$PWD/build/integration/vaultwarden-tls/cert.pem}
 
 mkdir -p "$(dirname "$OUT")"
 : > "$OUT"
@@ -223,6 +227,16 @@ if [[ -n $VAULTWARDEN_URL_IT ]]; then
   wait_for "$VAULTWARDEN_URL_IT/alive" Vaultwarden
   echo "ENVBRIDGE_IT_VAULTWARDEN_URL=$VAULTWARDEN_URL_IT" >> "$OUT"
   echo "Vaultwarden is up at $VAULTWARDEN_URL_IT"
+fi
+if [[ -n $VAULTWARDEN_TLS_URL_IT && -f $VAULTWARDEN_CA_IT ]]; then
+  for _ in $(seq 1 90); do
+    if curl -fsS -o /dev/null --cacert "$VAULTWARDEN_CA_IT" "$VAULTWARDEN_TLS_URL_IT/alive"; then break; fi
+    sleep 2
+  done
+  curl -fsS -o /dev/null --cacert "$VAULTWARDEN_CA_IT" "$VAULTWARDEN_TLS_URL_IT/alive"
+  echo "ENVBRIDGE_IT_VAULTWARDEN_TLS_URL=$VAULTWARDEN_TLS_URL_IT" >> "$OUT"
+  echo "ENVBRIDGE_IT_VAULTWARDEN_CA=$VAULTWARDEN_CA_IT" >> "$OUT"
+  echo "Vaultwarden (HTTPS) is up at $VAULTWARDEN_TLS_URL_IT"
 fi
 
 echo "Wrote $OUT"

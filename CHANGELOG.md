@@ -17,8 +17,17 @@
   before decryption, and writes are always encrypted as AES-256-CBC with HMAC-SHA256. Create, edit, rename, move and delete values
   (a new secret in a folder or collection is a new login item); items are never deleted, and every other field of an item is
   kept as it was. Completion, hints and the tool window work as for the other providers
-- **Ask for a password or a code while signing in.** Providers can now ask for a password (in a password field, returned as
-  characters the provider wipes) or a short text such as a two-step login code during sign-in
+- **Bitwarden through the Bitwarden CLI.** Three sign-in methods for those who prefer the official client, *Bitwarden CLI: email +
+  password* (with two-step login codes), *Bitwarden CLI: API key* and *Bitwarden CLI: SSO*, through the `bw` you installed. Each
+  connection gets its own `bw` data directory under the IDE's system directory, so your own `bw` login and server setting stay
+  untouched. The master password reaches `bw` only in an environment variable of that one process (`--passwordenv`), never on its
+  command line, and is never stored; the session key (`BW_SESSION`) is kept in the IDE's password storage and given to `bw` only in
+  its environment; values written go to `bw` on stdin. Slower than the built-in client (about a second per `bw` call). When an
+  account still uses fewer than 600,000 PBKDF2 rounds, `bw` would raise them permanently while signing in (other devices are then
+  logged out): EnvBridge asks first
+- **Ask for a password, a code or a confirmation while signing in.** Providers can now ask for a password (in a password field,
+  returned as characters the provider wipes), a short text such as a two-step login code, or an OK / Cancel confirmation during
+  sign-in
 - **Pick secrets for database data sources.** The user and password fields of the *EnvBridge secrets* authentication have a
   "…" button that opens the same chooser as *Bind to Secret…* (every folder of the bound environment, matching names first,
   never values) and fills in the reference. The fields' example text follows the bound provider.

@@ -514,6 +514,14 @@ interface SignInInteraction {
      * user cancelled, or when this interaction can't ask (by default).
      */
     fun askText(title: String, prompt: String): String? = null
+
+    /**
+     * Asks the user to agree to something the flow would do that can't be undone (the Bitwarden CLI raising the account's
+     * password hashing) in a modal OK / Cancel dialog showing [message] (shown on the EDT; this call blocks until the user
+     * answers). [confirmText] names the OK button. False when the user cancelled, or when this interaction can't ask (by
+     * default), so a flow never does it without consent.
+     */
+    fun confirm(title: String, message: String, confirmText: String = "Continue"): Boolean = false
 }
 
 open class SecretProviderException(
