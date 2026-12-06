@@ -306,6 +306,12 @@ interface SecretsClient {
     /** Ends the session: forgets local credentials and, where the provider supports it, revokes them on the server. */
     fun signOut()
 
+    /**
+     * Something more that Sign Out could do but that reaches outside the IDE (logging the user's own CLI out), offered to the user
+     * after [signOut] and done only when they choose it; null when there is nothing (the default).
+     */
+    fun signOutOffer(): SignOutOffer? = null
+
     /** Whether credentials are stored (they may still be expired; calls then refresh or fail with AUTH_REQUIRED). */
     fun hasCredentials(): Boolean
 
@@ -491,6 +497,9 @@ enum class WriteOutcome {
 }
 
 /** What a sign-in flow may need from the UI. */
+/** See [SecretsClient.signOutOffer]: [text] explains it, [actionText] names the action, [run] does it (blocking, off the EDT). */
+class SignOutOffer(val text: String, val actionText: String, val run: () -> Unit)
+
 interface SignInInteraction {
     /** Opens [url] in the system browser. */
     fun openBrowser(url: String)

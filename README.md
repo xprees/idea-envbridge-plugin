@@ -88,8 +88,8 @@ handed to the process in memory. Nothing is written to disk.</p>
       Now</i>; secrets read in batches to keep billed requests down; AWS secrets themselves are never deleted. No AWS SDK: requests
       are signed by the plugin</li>
   <li><b>Cloudflare</b> (write-only): the tool window lists your accounts' <b>Secrets Store</b> secrets (names, scopes, comments)
-      and <b>Workers secrets</b>, and creates, edits (sets a new value), rescopes and deletes them with an API token kept in the
-      IDE's password storage. Cloudflare never returns values, so <code>cloudflare://</code> references are left out of launches
+      and <b>Workers secrets</b>, and creates, edits (sets a new value), rescopes and deletes them, signed in with an API token
+      kept in the IDE's password storage or with your <code>wrangler login</code> (browser sign-in, token in memory only). Cloudflare never returns values, so <code>cloudflare://</code> references are left out of launches
       with a warning. <i>Sync to Cloudflare…</i> pushes values from any other provider or a <code>.env</code> file into a store or
       Worker, after a comparison by name. In <code>wrangler.toml</code> / <code>wrangler.json(c)</code>: completion of
       <code>store_id</code>, <code>secret_name</code> and <code>secrets.required</code>, warnings for names Cloudflare doesn't
@@ -694,6 +694,7 @@ is an environment of it.
 | Method | Setup |
 |---|---|
 | **API token** | *My Profile › API Tokens › Create Token* (or the account's API tokens) with **Account › Secrets Store Read** and **Account › Workers Scripts Read** (**Edit** on each to write). Paste it into the connection's password field; optionally set the **Account ID** (required for an account-owned token). Kept only in the IDE's password storage; Sign In checks it with Cloudflare, Sign Out forgets it |
+| **Wrangler login** | Reuses the browser login of the Wrangler CLI instead of a pasted token. Needs **Wrangler 4.57.0 or later** installed globally (`npm install -g wrangler`; found on your shell's PATH or in the usual install directories) or its full path in **Wrangler path**; a project's `node_modules/.bin/wrangler` is never used for signing in. Sign In runs `wrangler auth token --json`; if Wrangler isn't logged in, EnvBridge asks, then runs `wrangler login`, which opens your browser. The token Wrangler prints (refreshed by Wrangler when it expires) is kept **in memory only** and fetched again after a few minutes or when Cloudflare refuses it. **Scopes**: Wrangler's default login (4.4.0 and later) includes `account:read`, `secrets_store:write` and `workers_scripts:write`, which is what EnvBridge needs; if you ran `wrangler login --scopes …` with fewer, run `wrangler login` again without `--scopes`. Sign Out forgets the token and then offers to run `wrangler logout` (which logs your CLI out too); it is never run without your click |
 
 **Sync to Cloudflare…** pushes values into a Secrets Store or a Worker's secrets from anywhere EnvBridge can read them: an
 environment, folder or selected secrets of another provider (tool window context menu; *Paste* of copied secrets onto a Cloudflare

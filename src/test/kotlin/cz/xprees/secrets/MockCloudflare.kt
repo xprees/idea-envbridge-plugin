@@ -35,6 +35,12 @@ class MockCloudflare : AutoCloseable {
     /** Account-owned tokens -> their account (the user verify endpoint refuses them). */
     val accountTokens = ConcurrentHashMap(mapOf("cf-account-token" to ACCOUNT))
 
+    /**
+     * OAuth access tokens of a `wrangler login` (`cfoat_…`) that are currently valid: they work like an active user token, except
+     * that the API token check refuses them; other `cfoat_` tokens get 401 "Invalid access token" (expired).
+     */
+    val oauthTokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** Tokens that may not read the Secrets Store (403 there). */
     val noStorePermission: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -122,6 +128,8 @@ class MockCloudflare : AutoCloseable {
         }
         val account = when {
             userTokens[token] == "active" -> null
+            token in oauthTokens -> null
+            token?.startsWith("cfoat_") == true -> return error(exchange, 401, 9109, "Invalid access token")
             accountTokens.containsKey(token) -> accountTokens[token]
             else -> return error(exchange, 403, 10000, "Authentication error")
         }

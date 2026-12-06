@@ -23,6 +23,7 @@ import cz.xprees.secrets.core.provider.SecretProviderException.Kind
 import cz.xprees.secrets.core.provider.SecretsClient
 import cz.xprees.secrets.core.provider.SetupLink
 import cz.xprees.secrets.core.provider.SignInInteraction
+import cz.xprees.secrets.core.provider.SignOutOffer
 import cz.xprees.secrets.core.provider.WriteOutcome
 import cz.xprees.secrets.core.provider.renameTarget
 import cz.xprees.secrets.core.reference.ReferenceGrammar
@@ -87,6 +88,7 @@ class CloudflareProvider : SecretProvider {
             CloudflareClient.notes.remove(connectionId)
             CloudflareClient.unreadable.remove(connectionId)
         }
+        // Wrangler login tokens stay in memory across Refresh and writes; Sign Out and a 401 drop them
     }
 
     override fun listingNote(connection: SecretConnection): String? = CloudflareClient.notes[connection.id]?.takeIf { it.isNotEmpty() }?.joinToString("; ")
@@ -98,16 +100,25 @@ class CloudflareProvider : SecretProvider {
 
         /** What an API token needs, said wherever access is refused. */
         const val PERMISSIONS_HINT = "The API token needs Account › Secrets Store Read (Edit to change secrets) and Account › Workers Scripts Read " +
-            "(Edit to change secrets) for the account"
+            "(Edit to change secrets) for the account; a wrangler login needs the secrets_store:write and workers_scripts:write scopes"
+
+        /** What a `wrangler login` session needs (Wrangler 4.4.0+ asks for both by default). */
+        const val SCOPES_HINT = "A wrangler login needs the account:read, secrets_store:write and workers_scripts:write scopes (Wrangler's defaults); " +
+            "if you logged in with --scopes, run wrangler login again without it"
     }
 }
 
 object CloudflareAuthMethods {
     const val API_TOKEN = "api-token"
+    const val WRANGLER = "wrangler-login"
     const val OPTION_API_TOKEN = "apiToken"
     const val OPTION_ACCOUNT_ID = "accountId"
+    const val OPTION_WRANGLER_PATH = "wranglerPath"
 
     private val ACCOUNT_ID = Regex("^[0-9a-fA-F]{32}$")
+
+    private val validAccountId: (String) -> String? =
+        { if (ACCOUNT_ID.matches(it.trim())) null else SecretsBundle.message("auth.cloudflare.option.account.invalid") }
 
     val ALL: List<AuthMethod> = listOf(
         AuthMethod(
@@ -120,7 +131,7 @@ object CloudflareAuthMethods {
                     SecretsBundle.message("auth.cloudflare.option.account.label"),
                     required = false,
                     hint = SecretsBundle.message("auth.cloudflare.option.account.hint"),
-                    validate = { if (ACCOUNT_ID.matches(it.trim())) null else SecretsBundle.message("auth.cloudflare.option.account.invalid") },
+                    validate = validAccountId,
                 ),
             ),
             secretOptions = listOf(
@@ -136,13 +147,41 @@ object CloudflareAuthMethods {
                 SetupLink.fixed(SecretsBundle.message("auth.link.cloudflare.permissions"), "https://developers.cloudflare.com/secrets-store/access-control/"),
             ),
         ),
+        AuthMethod(
+            id = WRANGLER,
+            displayName = SecretsBundle.message("auth.cloudflare.wrangler.name"),
+            description = SecretsBundle.message("auth.cloudflare.wrangler.description"),
+            options = listOf(
+                AuthOption(
+                    OPTION_WRANGLER_PATH,
+                    SecretsBundle.message("auth.cloudflare.option.wrangler.label"),
+                    required = false,
+                    hint = SecretsBundle.message("auth.cloudflare.option.wrangler.hint"),
+                    validate = {
+                        val path = runCatching { java.nio.file.Path.of(it.trim()) }.getOrNull()
+                        if (path != null && path.isAbsolute) null else SecretsBundle.message("auth.cloudflare.option.wrangler.invalid")
+                    },
+                ),
+                AuthOption(
+                    OPTION_ACCOUNT_ID,
+                    SecretsBundle.message("auth.cloudflare.option.account.label"),
+                    required = false,
+                    hint = SecretsBundle.message("auth.cloudflare.option.account.wrangler.hint"),
+                    validate = validAccountId,
+                ),
+            ),
+            setupLinks = listOf(
+                SetupLink.fixed(SecretsBundle.message("auth.link.cloudflare.wrangler"), "https://developers.cloudflare.com/workers/wrangler/install-and-update/"),
+                SetupLink.fixed(SecretsBundle.message("auth.link.cloudflare.wrangler.login"), "https://developers.cloudflare.com/workers/wrangler/commands/general/#login"),
+            ),
+        ),
     )
 }
 
 /**
- * Where a connection's API token comes from. Today the token pasted into the connection (kept in the IDE's password storage);
- * the planned `wrangler login` method will implement this with the token `wrangler auth token` prints, so the client stays
- * the same.
+ * Where a connection's API token comes from: the token pasted into the connection (kept in the IDE's password storage,
+ * [PastedToken]), or the OAuth access token of the user's `wrangler login` session ([WranglerLogin], in memory only). The client
+ * is the same for both.
  */
 interface CloudflareCredentials {
     fun hasCredentials(): Boolean
@@ -150,12 +189,22 @@ interface CloudflareCredentials {
     /** The token to send, or [SecretProviderException] (AUTH_REQUIRED / CONFIGURATION). Never log it. */
     fun token(): String
 
+    /** The token for Sign In, which may ask the user (by default [token]). */
+    fun signInToken(interaction: SignInInteraction): String = token()
+
+    /** Sign In succeeded with the token of [signInToken]. */
+    fun signedIn() {}
+
+    /** A new token after Cloudflare refused [rejected] with 401 (short-lived tokens), or null when there is none. */
+    fun renew(rejected: String): String? = null
+
     /** Forgets what this method keeps (Sign Out). */
     fun forget()
 
     companion object {
         fun of(connection: SecretConnection): CloudflareCredentials = when (connection.authMethodId) {
             CloudflareAuthMethods.API_TOKEN -> PastedToken(connection)
+            CloudflareAuthMethods.WRANGLER -> WranglerLogin(connection)
             else -> throw SecretProviderException(Kind.CONFIGURATION, "Unknown Cloudflare sign-in method '${connection.authMethodId}'")
         }
     }
@@ -182,15 +231,30 @@ interface CloudflareCredentials {
  * and metadata, never values: [SecretEntry.valueHidden]); writes values in request bodies only.
  */
 class CloudflareClient(private val connection: SecretConnection) : SecretsClient {
-    private val api = CloudflareApi(CloudflareHttp(connection.baseUrl))
     private val credentials = CloudflareCredentials.of(connection)
+    private val api = CloudflareApi(CloudflareHttp(connection.baseUrl, credentials::renew))
 
     private val accountOption: String? get() = connection.option(CloudflareAuthMethods.OPTION_ACCOUNT_ID)?.trim()
 
     // ---- Sign-in -------------------------------------------------------------------------------------------------------
 
-    /** Checks the token (user-owned, else account-owned when an account ID is set) and that it can see an account. */
+    /**
+     * API token: checks the token (user-owned, else account-owned when an account ID is set) and that it can see an account.
+     * Wrangler login: gets Wrangler's token (offering `wrangler login` when Wrangler isn't logged in) and checks that it can see an
+     * account (an OAuth token can't be checked with the API token check).
+     */
     override fun signIn(interaction: SignInInteraction): String {
+        if (credentials is WranglerLogin) {
+            val token = credentials.signInToken(interaction)
+            interaction.status(SecretsBundle.message("auth.cloudflare.wrangler.accounts"))
+            val accounts = accounts(token)
+            if (accounts.isEmpty()) {
+                throw SecretProviderException(Kind.CONFIGURATION, "Your wrangler login can't see any Cloudflare account. ${CloudflareProvider.SCOPES_HINT}")
+            }
+            credentials.signedIn()
+            notes.remove(connection.id)
+            return "Wrangler login (${accounts.singleOrNull()?.name ?: "${accounts.size} accounts"})"
+        }
         interaction.status(SecretsBundle.message("auth.cloudflare.checking"))
         val token = credentials.token()
         val info = verify(token)
@@ -222,6 +286,15 @@ class CloudflareClient(private val connection: SecretConnection) : SecretsClient
     override fun signOut() {
         credentials.forget()
         notes.remove(connection.id)
+    }
+
+    /** Wrangler login: Sign Out leaves Wrangler logged in; `wrangler logout` is offered afterwards, never run without asking. */
+    override fun signOutOffer(): SignOutOffer? {
+        val wrangler = credentials as? WranglerLogin ?: return null
+        return SignOutOffer(
+            SecretsBundle.message("auth.cloudflare.wrangler.logout.text"),
+            SecretsBundle.message("auth.cloudflare.wrangler.logout.action"),
+        ) { wrangler.logout() }
     }
 
     override fun hasCredentials(): Boolean = credentials.hasCredentials()
