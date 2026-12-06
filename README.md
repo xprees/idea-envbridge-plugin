@@ -90,13 +90,14 @@ handed to the process in memory. Nothing is written to disk.</p>
   <li><b>Cloudflare</b> (write-only): the tool window lists your accounts' <b>Secrets Store</b> secrets (names, scopes, comments)
       and <b>Workers secrets</b>, and creates, edits (sets a new value), rescopes and deletes them with an API token kept in the
       IDE's password storage. Cloudflare never returns values, so <code>cloudflare://</code> references are left out of launches
-      with a warning</li>
+      with a warning. <i>Sync to Cloudflare…</i> pushes values from any other provider or a <code>.env</code> file into a store or
+      Worker, after a comparison by name</li>
   <li>Reads the Infisical CLI's <code>.infisical.yaml</code> / <code>.infisical.json</code> (project, environment, Git branch
       mapping, folder), so the plugin and <code>infisical run</code> pick the same environment</li>
 </ul>
 
 <p>Settings: <i>Settings › Tools › EnvBridge</i>. The plugin only reads secrets, except when you change one yourself
-(<i>New Secret…</i>, <i>Edit Secret…</i>, <i>Move…</i>, <i>Delete…</i>, <i>Extract Value to Secret Manager…</i>, <i>Move File to Secret Manager…</i>; Infisical, Vault and OpenBao, 1Password, Bitwarden, Bitwarden Secrets Manager, Doppler, AWS Secrets Manager, Cloudflare).
+(<i>New Secret…</i>, <i>Edit Secret…</i>, <i>Move…</i>, <i>Delete…</i>, <i>Extract Value to Secret Manager…</i>, <i>Move File to Secret Manager…</i>, <i>Sync to Cloudflare…</i>; Infisical, Vault and OpenBao, 1Password, Bitwarden, Bitwarden Secrets Manager, Doppler, AWS Secrets Manager, Cloudflare).
 <i>Read-only</i> in the settings turns all writing off.</p>
 <!-- Plugin description end -->
 
@@ -689,9 +690,26 @@ is an environment of it.
 |---|---|
 | **API token** | *My Profile › API Tokens › Create Token* (or the account's API tokens) with **Account › Secrets Store Read** and **Account › Workers Scripts Read** (**Edit** on each to write). Paste it into the connection's password field; optionally set the **Account ID** (required for an account-owned token). Kept only in the IDE's password storage; Sign In checks it with Cloudflare, Sign Out forgets it |
 
-The API address is `https://api.cloudflare.com/client/v4`. Planned next: *Sync to Cloudflare…* (push from any provider or `.env`
-with a diff), Wrangler editor support (secret names in `secrets_store_secrets`), filling `wrangler dev`'s local store and
-`.dev.vars`, and signing in through `wrangler login`. Tested against a mock of the API; an opt-in test runs against a real account.
+**Sync to Cloudflare…** pushes values into a Secrets Store or a Worker's secrets from anywhere EnvBridge can read them: an
+environment, folder or selected secrets of another provider (tool window context menu; *Paste* of copied secrets onto a Cloudflare
+store or Worker opens it too), or a `.env` file (editor and project view context menu; plain values, and references resolved as
+a launch resolves them, `.env.production` reading `prod`). Pick the connection, account and store or Worker; since Cloudflare
+has no values to compare, the dialog compares **names**:
+
+- **Add**: missing in Cloudflare, ticked.
+- **Overwrite**: exists in Cloudflare (its value is unknown), **unticked** until you tick it.
+- **Only in Cloudflare**: **unticked**; ticked ones are deleted only after a second confirmation.
+
+Names can be mapped (strip a prefix, add one, UPPER or lower case); new store secrets get a comment and scopes (*workers* by
+default; none: the store's). Values are **never shown**: they are read from the source only when *Sync* runs, go only into
+request bodies, and are dropped afterwards. A Worker gets all changes in one `secrets-bulk` request (one new version); store
+secrets are created in batches. Each row reports its own outcome (one refusal doesn't stop the others) in a notification with
+counts and the names that failed. *Read-only* refuses the sync, and a production-looking target (`worker:prod-api`,
+`store:prod…`) is confirmed first.
+
+The API address is `https://api.cloudflare.com/client/v4`. Planned next: Wrangler editor support (secret names in
+`secrets_store_secrets`), filling `wrangler dev`'s local store and `.dev.vars`, and signing in through `wrangler login`. Tested
+against a mock of the API; an opt-in test runs against a real account.
 
 ## Security
 

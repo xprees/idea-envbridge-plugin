@@ -12,6 +12,13 @@
   `cloudflare://store/<store>/<NAME>` and `cloudflare://worker/<script>/<NAME>` name secrets but are never resolved: launches,
   terminals and `.env` files leave them out with a warning, a project can't be bound to Cloudflare, and moving or copying out of
   Cloudflare is refused. *Read-only* and the production guard apply
+- **Sync to Cloudflare…** Push values into a Cloudflare Secrets Store or a Worker's secrets from an environment, folder or
+  selected secrets of any other provider (tool window; pasting copied secrets onto a Cloudflare store or Worker too) or from a
+  `.env` file (references resolved as a launch would). The dialog compares names, never values (Cloudflare has none to give):
+  missing names are added, existing ones are only overwritten when ticked, and names only in Cloudflare are only deleted when
+  ticked and confirmed. Optional name mapping (prefix, case), comment and scopes for new store secrets. Values are read only when
+  the sync runs and never shown; a Worker gets one new version for all changes. Each secret reports its own outcome; *Read-only*
+  and the production guard apply
 - **Bitwarden and Vaultwarden.** A new secret manager: `bw://Work/Database/password` reads a value of a vault item, from a
   folder or collection (nested ones as more segments; names or IDs), an item and a field: `username`, `password`, `totp` (the
   current code, computed from the stored key; `otpauth://` keys too), `uri`, `notes` or a custom field (text, hidden, boolean).

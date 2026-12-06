@@ -10,7 +10,7 @@ import cz.xprees.secrets.core.provider.SecretProviderException.Kind
 /**
  * The Cloudflare API v4 calls the plugin uses. Every call takes the API token explicitly; nothing here stores it. **No call
  * returns a secret value**: Cloudflare never sends one back (values are write-only), so values only ever travel in request
- * bodies of [createStoreSecret], [editStoreSecret] and [putWorkerSecret].
+ * bodies of [createStoreSecrets], [editStoreSecret], [putWorkerSecret] and [bulkWorkerSecrets].
  *
  * Endpoints and shapes as in Cloudflare's API reference (`developers.cloudflare.com/api/resources/secrets_store/`,
  * `…/api/resources/workers/subresources/scripts/subresources/secrets/`), checked against the official TypeScript SDK generated
@@ -71,18 +71,31 @@ class CloudflareApi(val http: CloudflareHttp) {
     fun storeSecrets(token: String, accountId: String, storeId: String): List<StoreSecret> =
         http.pages(storePath(accountId, storeId) + "/secrets", token, "Listing the secrets of the Secrets Store").mapNotNull(::storeSecret)
 
+    /** A secret to create in a Secrets Store: [scopes] null inherits the store's scopes. [toString] never shows the value. */
+    class NewStoreSecret(val name: String, val value: String, val comment: String, val scopes: List<String>?) {
+        override fun toString() = "NewStoreSecret($name)"
+    }
+
     /** Creates one secret (the endpoint takes a list); [scopes] null inherits the store's scopes. */
-    fun createStoreSecret(token: String, accountId: String, storeId: String, name: String, value: String, comment: String, scopes: List<String>?): StoreSecret? {
+    fun createStoreSecret(token: String, accountId: String, storeId: String, name: String, value: String, comment: String, scopes: List<String>?): StoreSecret? =
+        createStoreSecrets(token, accountId, storeId, listOf(NewStoreSecret(name, value, comment, scopes))).firstOrNull()
+
+    /** Creates [secrets] in one request (`POST …/secrets` takes a list); returns what Cloudflare says it created. */
+    fun createStoreSecrets(token: String, accountId: String, storeId: String, secrets: List<NewStoreSecret>): List<StoreSecret> {
         val body = JsonArray().apply {
-            add(JsonObject().apply {
-                addProperty("name", name)
-                addProperty("value", value)
-                if (comment.isNotEmpty()) addProperty("comment", comment)
-                scopes?.let { add("scopes", it.toJsonArray()) }
-            })
+            secrets.forEach { secret ->
+                add(JsonObject().apply {
+                    addProperty("name", secret.name)
+                    addProperty("value", secret.value)
+                    if (secret.comment.isNotEmpty()) addProperty("comment", secret.comment)
+                    secret.scopes?.let { add("scopes", it.toJsonArray()) }
+                })
+            }
         }
-        val result = http.call("POST", storePath(accountId, storeId) + "/secrets", token, "Creating $name in the Secrets Store", json = body.toString(), redact = listOf(value))
-        return (result.takeIf { it.isJsonArray }?.asJsonArray?.firstOrNull() ?: result).takeIf { it.isJsonObject }?.asJsonObject?.let(::storeSecret)
+        val what = secrets.singleOrNull()?.let { "Creating ${it.name} in the Secrets Store" } ?: "Creating ${secrets.size} secrets in the Secrets Store"
+        val result = http.call("POST", storePath(accountId, storeId) + "/secrets", token, what, json = body.toString(), redact = secrets.map { it.value })
+        val items = result.takeIf { it.isJsonArray }?.asJsonArray?.toList() ?: listOf(result)
+        return items.mapNotNull { e -> e.takeIf { it.isJsonObject }?.asJsonObject?.let(::storeSecret) }
     }
 
     /**
@@ -152,6 +165,34 @@ class CloudflareApi(val http: CloudflareHttp) {
         http.call("PUT", scriptPath(accountId, script) + "/secrets", token, "Saving $name in Worker $script", json = body.toString(), redact = listOf(value))
     }
 
+    /**
+     * Sets and removes several of a Worker's secrets in one request (`PATCH …/secrets-bulk`, a JSON merge patch: [puts] name ->
+     * value become text secrets, [deletes] are removed, the rest stays), so Cloudflare deploys **one** new version of the Worker
+     * for all of them. At most [BULK_LIMIT] operations per request.
+     */
+    fun bulkWorkerSecrets(token: String, accountId: String, script: String, puts: Map<String, String>, deletes: Collection<String> = emptyList()) {
+        require(puts.size + deletes.size <= BULK_LIMIT) { "At most $BULK_LIMIT secrets per request" }
+        val secrets = JsonObject().apply {
+            puts.forEach { (name, value) ->
+                add(name, JsonObject().apply {
+                    addProperty("name", name)
+                    addProperty("text", value)
+                    addProperty("type", "secret_text")
+                })
+            }
+            deletes.forEach { add(it, JsonNull.INSTANCE) }
+        }
+        val body = JsonObject().apply { add("secrets", secrets) }
+        http.call(
+            "PATCH",
+            scriptPath(accountId, script) + "/secrets-bulk",
+            token,
+            "Saving ${puts.size + deletes.size} secrets in Worker $script",
+            json = body.toString(),
+            redact = puts.values,
+        )
+    }
+
     /** Removes a Worker's secret (Cloudflare deploys a new version of the Worker without it). */
     fun deleteWorkerSecret(token: String, accountId: String, script: String, name: String) {
         val encoded = CloudflareHttp.segment(name)
@@ -171,6 +212,9 @@ class CloudflareApi(val http: CloudflareHttp) {
     companion object {
         /** The services a Secrets Store secret can be scoped to (Cloudflare's list). */
         val SCOPES = listOf("workers", "ai_gateway", "dex", "access", "containers", "websearch")
+
+        /** The most operations one `secrets-bulk` request takes (Cloudflare's limit). */
+        const val BULK_LIMIT = 100
 
         fun accountPath(accountId: String) = "/accounts/${CloudflareHttp.segment(accountId)}"
 

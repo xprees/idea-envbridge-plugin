@@ -155,6 +155,12 @@
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
             <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
         </action>
+        <action id="cz.xprees.secrets.SyncDotEnvToCloudflare" class="cz.xprees.secrets.ui.actions.SyncDotEnvToCloudflareAction"
+                text="Sync to Cloudflare…"
+                description="Push this .env file's values into a Cloudflare Secrets Store or a Worker's secrets, after a comparison by name">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
         <action id="cz.xprees.secrets.CompareEnvFiles" class="cz.xprees.secrets.ui.actions.CompareEnvFilesAction"
                 text="Compare .env Files…"
                 description="Compare the keys of the .env files of a directory: present, missing, reference or plaintext (values are never shown)">

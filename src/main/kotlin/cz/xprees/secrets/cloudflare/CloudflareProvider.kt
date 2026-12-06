@@ -477,6 +477,22 @@ class CloudflareClient(private val connection: SecretConnection) : SecretsClient
         return WriteOutcome.APPLIED
     }
 
+    /**
+     * *Sync to Cloudflare…*: adds and overwrites [writes] and removes [deletes] in the store or Worker of [scope], each row with its
+     * own outcome (see [CloudflareSyncWriter]); new store secrets get [options]' comment and scopes. Throws only when nothing can
+     * be tried (no token, an unknown store). Call through [cz.xprees.secrets.core.resolve.SecretsService.write].
+     */
+    fun sync(scope: SecretScope, writes: List<CloudflareSync.Write>, deletes: List<String>, options: CloudflareSync.Options): List<CloudflareSync.Outcome> {
+        val token = credentials.token()
+        val (kind, target) = place(scope)
+        val writer = CloudflareSyncWriter(api, token, scope.projectId)
+        return if (kind == CloudflareGrammar.STORE) {
+            writer.store(storeId(token, scope.projectId, target), writes, deletes, options)
+        } else {
+            writer.worker(target, writes, deletes)
+        }
+    }
+
     override fun moveSecrets(source: SecretScope, secrets: List<SecretEntry>, destination: SecretScope, overwrite: Boolean): MoveResult =
         throw SecretProviderException(Kind.CONFIGURATION, MOVE_REFUSED)
 
