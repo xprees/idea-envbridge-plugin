@@ -16,7 +16,8 @@
   decrypted vault key and the tokens are kept in the IDE's password storage until Sign Out. Every encrypted value's MAC is checked
   before decryption, and writes are always encrypted as AES-256-CBC with HMAC-SHA256. Create, edit, rename, move and delete values
   (a new secret in a folder or collection is a new login item); items are never deleted, and every other field of an item is
-  kept as it was. Completion, hints and the tool window work as for the other providers
+  kept as it was. Replaced passwords, and hidden fields that are replaced or removed (as `name: value`), go into the item's
+  password history (newest five), as the Bitwarden apps keep it. Completion, hints and the tool window work as for the other providers
 - **Bitwarden through the Bitwarden CLI.** Three sign-in methods for those who prefer the official client, *Bitwarden CLI: email +
   password* (with two-step login codes), *Bitwarden CLI: API key* and *Bitwarden CLI: SSO*, through the `bw` you installed. Each
   connection gets its own `bw` data directory under the IDE's system directory, so your own `bw` login and server setting stay

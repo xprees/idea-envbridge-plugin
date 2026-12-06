@@ -566,6 +566,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
 
     override fun save(edit: BwItemEdit) {
         edit as NativeItemEdit
+        edit.addPasswordHistory()
         val body = edit.json.deepCopy()
         // What the response has that the request model doesn't take (attachments are keyed differently there and kept as they are)
         for (name in listOf("attachments", "data", "object", "permissions", "edit", "viewPassword", "organizationUseTotp", "creationDate", "deletedDate", "archivedDate")) {
@@ -625,9 +626,50 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
 
     /**
      * One item's JSON as read, changed in place: only the values a change names are encrypted anew (as type 2, with the item's
-     * own key when it has one); everything else is sent back as it was read.
+     * own key when it has one); everything else is sent back as it was read. Before saving, [addPasswordHistory] keeps the
+     * password history as Bitwarden's clients do.
      */
     private class NativeItemEdit(val json: JsonObject, override val item: BwCipher, private val key: SymmetricKey) : BwItemEdit {
+        /** The plain password and custom fields as the edit leaves them, compared with [item] for the history. */
+        private var password: String? = item.login?.password
+        private val plainFields: MutableList<BwField> = item.fields.toMutableList()
+        private var historyAdded = false
+
+        /**
+         * What Bitwarden's clients do on every save (`CipherService.updateModelfromExistingCipher`, then
+         * `adjustPasswordHistoryLength`): a replaced login password, then every hidden field of the item as read (with a name and
+         * a value) that the edit removed, renamed or gave another value, is put first in the item's password history, a field as
+         * `name: value`; the history keeps the newest [MAX_PASSWORD_HISTORY] entries. Matched by exact name, the first hidden field
+         * of that name. Text and boolean fields have no history.
+         */
+        fun addPasswordHistory() {
+            if (historyAdded) return
+            historyAdded = true
+            val now = Instant.now().toString()
+            val added = ArrayList<String>()
+            val old = item.login?.password
+            if (item.type == BwCipher.LOGIN && !old.isNullOrEmpty() && old != password) {
+                added.add(0, old)
+                login(BwBuiltin.PASSWORD).setCi("passwordRevisionDate", com.google.gson.JsonPrimitive(now))
+            }
+            val hiddenNow = plainFields.filter { it.type == BwField.HIDDEN && it.name.isNotEmpty() }
+            item.fields.filter { it.type == BwField.HIDDEN && it.name.isNotEmpty() && !it.value.isNullOrEmpty() }.forEach { was ->
+                val now = hiddenNow.firstOrNull { it.name == was.name }
+                if (now == null || now.value.orEmpty() != was.value) added.add(0, "${was.name}: ${was.value}")
+            }
+            if (added.isEmpty()) return
+            val history = json.ci("passwordHistory")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
+            val updated = JsonArray()
+            added.forEach { entry ->
+                updated.add(JsonObject().apply {
+                    addProperty("lastUsedDate", now)
+                    add("password", enc(entry))
+                })
+            }
+            history.forEach(updated::add)
+            json.setCi("passwordHistory", JsonArray().apply { updated.take(MAX_PASSWORD_HISTORY).forEach(::add) })
+        }
+
         private fun enc(value: String?): JsonElement =
             value?.takeIf { it.isNotEmpty() }?.let { com.google.gson.JsonPrimitive(BitwardenCrypto.encryptString(it, key)) } ?: JsonNull.INSTANCE
 
@@ -645,22 +687,9 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
                 BwBuiltin.USERNAME -> login(builtin).setCi("username", enc(plain))
                 BwBuiltin.TOTP -> login(builtin).setCi("totp", enc(plain))
                 BwBuiltin.PASSWORD -> {
-                    val login = login(builtin)
-                    val old = item.login?.password
-                    if (!old.isNullOrEmpty() && old != plain) {
-                        // As Bitwarden's clients do: the replaced password goes to the item's password history
-                        val now = Instant.now().toString()
-                        val history = json.ci("passwordHistory")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
-                        val updated = JsonArray()
-                        updated.add(JsonObject().apply {
-                            addProperty("lastUsedDate", now)
-                            add("password", enc(old))
-                        })
-                        history.take(MAX_PASSWORD_HISTORY - 1).forEach(updated::add)
-                        json.setCi("passwordHistory", updated)
-                        login.setCi("passwordRevisionDate", com.google.gson.JsonPrimitive(now))
-                    }
-                    login.setCi("password", enc(plain))
+                    // The replaced password goes to the history when saving (addPasswordHistory)
+                    login(builtin).setCi("password", enc(plain))
+                    password = plain
                 }
                 BwBuiltin.URI -> {
                     val login = login(builtin)
@@ -682,6 +711,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
         private fun fields(): JsonArray = json.ci("fields")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray().also { json.setCi("fields", it) }
 
         override fun addField(name: String, value: String, type: Int) {
+            plainFields.add(BwField(name, value, type))
             fields().add(JsonObject().apply {
                 add("name", enc(name))
                 add("value", enc(value))
@@ -690,11 +720,18 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
             })
         }
 
-        override fun setFieldValue(index: Int, value: String) = fields()[index].asJsonObject.setCi("value", enc(value))
+        override fun setFieldValue(index: Int, value: String) {
+            plainFields[index] = plainFields[index].copy(value = value)
+            fields()[index].asJsonObject.setCi("value", enc(value))
+        }
 
-        override fun renameField(index: Int, name: String) = fields()[index].asJsonObject.setCi("name", enc(name))
+        override fun renameField(index: Int, name: String) {
+            plainFields[index] = plainFields[index].copy(name = name)
+            fields()[index].asJsonObject.setCi("name", enc(name))
+        }
 
         override fun removeField(index: Int) {
+            plainFields.removeAt(index)
             fields().remove(index)
         }
     }
