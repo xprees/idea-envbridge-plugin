@@ -4,6 +4,21 @@
 
 ### Added
 
+- **Bitwarden and Vaultwarden.** A new secret manager: `bw://Work/Database/password` reads a value of a vault item, from a
+  folder or collection (nested ones as more segments; names or IDs), an item and a field: `username`, `password`, `totp` (the
+  current code, computed from the stored key; `otpauth://` keys too), `uri`, `notes` or a custom field (text, hidden, boolean).
+  `bw://Work/Database/*` imports every value of an item, `bw://Work/**` and `bw://**` every item below a folder or in the vault;
+  `?connection=` picks a connection. A name that matches several items, folders or fields is refused, listing the candidates by
+  name and ID. Bitwarden (US and EU) and self-hosted servers, Vaultwarden included. Sign in with email and master password
+  (two-step login with an authenticator app or an email code, new-device verification), a personal API key, or single sign-on
+  in the system browser (PKCE). The vault is synced once per launch and decrypted in the IDE (PBKDF2 and Argon2id accounts,
+  organization and per-item keys); the **master password is never stored**: it is asked for when unlocking, and only the
+  decrypted vault key and the tokens are kept in the IDE's password storage until Sign Out. Every encrypted value's MAC is checked
+  before decryption, and writes are always encrypted as AES-256-CBC with HMAC-SHA256. Create, edit, rename, move and delete values
+  (a new secret in a folder or collection is a new login item); items are never deleted, and every other field of an item is
+  kept as it was. Completion, hints and the tool window work as for the other providers
+- **Ask for a password or a code while signing in.** Providers can now ask for a password (in a password field, returned as
+  characters the provider wipes) or a short text such as a two-step login code during sign-in
 - **Pick secrets for database data sources.** The user and password fields of the *EnvBridge secrets* authentication have a
   "…" button that opens the same chooser as *Bind to Secret…* (every folder of the bound environment, matching names first,
   never values) and fills in the reference. The fields' example text follows the bound provider.

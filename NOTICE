@@ -14,6 +14,12 @@ used only to describe the service this plugin works with. The plugin contains no
 it runs the 1Password CLI installed by the user, talks to the documented 1Password Connect API and reads 1Password's documented
 secret reference syntax.
 
+It is likewise not affiliated with, endorsed by or sponsored by Bitwarden Inc. or the Vaultwarden project. "Bitwarden" is a
+trademark of Bitwarden Inc., used only to describe the service this plugin works with. The plugin contains no Bitwarden or
+Vaultwarden logos, brand assets or source code; it talks to the documented Bitwarden server API, implements the documented
+Bitwarden vault encryption itself (its tests check it against published test vectors of the Bitwarden SDK) and runs the Bitwarden
+CLI installed by the user. Argon2id key derivation uses the Bouncy Castle library that ships with the IntelliJ Platform.
+
 It is likewise not affiliated with, endorsed by or sponsored by Doppler Inc. "Doppler" is a trademark of Doppler Inc., used
 only to describe the service this plugin works with. The plugin contains no Doppler logos, brand assets or source code; it talks
 to the documented Doppler API and reimplements documented behaviour of the Doppler CLI (Apache-2.0 licensed,
@@ -27,4 +33,4 @@ AWS SigV4 test suite as published in the awslabs/aws-c-auth repository (Apache-2
 affiliates), in src/test/resources/aws-sigv4.
 
 The plugin bundles no third-party libraries. At run time it uses libraries that ship with the IntelliJ Platform (Gson,
-SnakeYAML, the JDK's HTTP server), under their own licenses.
+SnakeYAML, Bouncy Castle, the JDK's HTTP server), under their own licenses.

@@ -1,12 +1,12 @@
 # EnvBridge
 
 Secrets from your secret manager in the IDE's environment variables, without `.env` files. Works with **Infisical**,
-**HashiCorp Vault**, **OpenBao**, **1Password**, **Doppler** and **AWS Secrets Manager**.
+**HashiCorp Vault**, **OpenBao**, **1Password**, **Bitwarden** (and **Vaultwarden**), **Doppler** and **AWS Secrets Manager**.
 
 <!-- Plugin description -->
 <p><b>Unofficial integration</b>, not affiliated with, endorsed by or sponsored by Infisical Inc., HashiCorp (an IBM company),
-the OpenBao project, AgileBits Inc. (1Password), Doppler Inc. or Amazon Web Services, Inc. "Infisical", "HashiCorp Vault",
-"OpenBao", "1Password", "Doppler", "AWS" and "AWS Secrets Manager" are trademarks of their owners and are used only to say which
+the OpenBao project, AgileBits Inc. (1Password), Bitwarden Inc., the Vaultwarden project, Doppler Inc. or Amazon Web Services, Inc.
+"Infisical", "HashiCorp Vault", "OpenBao", "1Password", "Bitwarden", "Doppler", "AWS" and "AWS Secrets Manager" are trademarks of their owners and are used only to say which
 services this plugin works with.</p>
 
 <p>Use your <b>Infisical</b> secrets in IntelliJ IDEA, WebStorm, PyCharm, GoLand, Rider and the other JetBrains IDEs, so you can run
@@ -64,6 +64,12 @@ handed to the process in memory. Nothing is written to disk.</p>
       token or a <b>1Password Connect</b> server. New, edited, moved and deleted secrets are fields of items (a new secret at a
       vault's root is a new password item); values reach the CLI only on its standard input, never its command line. Item tags
       are shown, and <i>Only items tagged</i> narrows a connection to the items you work with</li>
+  <li><b>Bitwarden</b> (bitwarden.com US and EU, self-hosted, and <b>Vaultwarden</b>): <code>DB_PASSWORD=bw://Work/Database/password</code>,
+      a folder or collection, an item and a field (<code>username</code>, <code>password</code>, <code>totp</code> as the current
+      code, <code>uri</code>, <code>notes</code> or a custom field), or <code>bw://Work/Database/*</code> for every value of an
+      item. Sign in with your email and master password (two-step login with an authenticator app or email code), a personal API
+      key, or single sign-on in the browser. The vault is decrypted in the IDE (no Bitwarden CLI needed); the <b>master password is
+      never stored</b>. Create, edit, move and delete values of items; items themselves are never deleted</li>
   <li><b>Doppler</b>: <code>DB_PASSWORD=doppler://DB_PASSWORD</code> from the bound config, <code>doppler://prd:DB_PASSWORD</code>
       from another, or <code>doppler://*</code> for every secret of a config. Sign in <b>through the system browser</b> (like
       <code>doppler login</code>) or with a personal, service account or service token; reads the CLI's <code>doppler.yaml</code>.
@@ -81,7 +87,7 @@ handed to the process in memory. Nothing is written to disk.</p>
 </ul>
 
 <p>Settings: <i>Settings › Tools › EnvBridge</i>. The plugin only reads secrets, except when you change one yourself
-(<i>New Secret…</i>, <i>Edit Secret…</i>, <i>Move…</i>, <i>Delete…</i>, <i>Extract Value to Secret Manager…</i>, <i>Move File to Secret Manager…</i>; Infisical, Vault and OpenBao, 1Password, Doppler, AWS Secrets Manager).
+(<i>New Secret…</i>, <i>Edit Secret…</i>, <i>Move…</i>, <i>Delete…</i>, <i>Extract Value to Secret Manager…</i>, <i>Move File to Secret Manager…</i>; Infisical, Vault and OpenBao, 1Password, Bitwarden, Doppler, AWS Secrets Manager).
 <i>Read-only</i> in the settings turns all writing off.</p>
 <!-- Plugin description end -->
 
@@ -212,7 +218,7 @@ functions that read it (`infisical("OLD")` → `infisical("NEW")`).
 | Feature | Where |
 |---|---|
 | Folders | References name their folder: `infisical://workers/KEY` (a bare `infisical://KEY` is the root). After `infisical://`, completion lists the keys of every folder, each with its folder, and inserts `workers/KEY` for other folders; after `infisical://workers/` it lists that folder; masked hints show the folder (`dev:/workers ••••••`); a launch that misses a key names the folders that have it |
-| Completion of secret keys | Inside `System.getenv("…")`, `process.env.…`, `Bun.env.…`, `import.meta.env.…`, `os.environ["…"]`, `os.getenv("…")`, `os.Getenv("…")`, `Environment.GetEnvironmentVariable("…")`, `ENV["…"]`, `env("…")`, `${…}` and after `infisical://`, in any file. Keys that exist only in other environments are shown struck out. Inside `op://` references: the vault, then the item, then its fields (`op://Dev/Database/`); inside `vault://` references: the mount, path segments and, after `#`, the secret's fields (`vault://secret/myapp/db#`), also in the short forms `vault://#` and `vault://./db#`. Names and keys of what the editor knows (see *Keeping up to date*), never values |
+| Completion of secret keys | Inside `System.getenv("…")`, `process.env.…`, `Bun.env.…`, `import.meta.env.…`, `os.environ["…"]`, `os.getenv("…")`, `os.Getenv("…")`, `Environment.GetEnvironmentVariable("…")`, `ENV["…"]`, `env("…")`, `${…}` and after `infisical://`, in any file. Keys that exist only in other environments are shown struck out. Inside `op://` references: the vault, then the item, then its fields (`op://Dev/Database/`); inside `vault://` references: the mount, path segments and, after `#`, the secret's fields (`vault://secret/myapp/db#`), also in the short forms `vault://#` and `vault://./db#`; inside `bw://` references: folders and collections, then items, then their values (`bw://Work/Database/`). Names and keys of what the editor knows (see *Keeping up to date*), never values |
 | Key icon in the gutter | Click to reveal the value briefly; menu: copy (the clipboard is cleared again), override locally, show in the tool window (selects the secret) |
 | Masked hint (`dev ••••••`) | After code that reads a secret and on references in `.env` files; click it to open the secret in the Secrets tool window |
 | `.env` intentions | *Bind to Secret…* (choose from every folder of the bound environment, root included, same and similar names first; a key from another folder is written as `infisical://folder/KEY`; clear the value or keep it as a local fallback) and *Extract Value to Secret Manager…* (creates the secret from the value, then binds the line and clears it) |
@@ -228,7 +234,7 @@ functions that read it (`infisical("OLD")` → `infisical("NEW")`).
 | Creating environments | *New Environment…* in the tool window (with a project selected): name and slug. Same permissions as creating secrets |
 | Creating secrets | *New Secret…* in the tool window and *Extract Value to Secret Manager…* in `.env` files: key, value, comment, environment and folder. Needs browser sign-in or a machine identity with write permission (OAuth applications are read-only). A folder with a change policy gets a change request instead |
 | Tooltip | The environments that define the key, and its comment. Values are never shown unless you ask |
-| Keeping up to date | What completion, hints and tooltips know is read in the background, keys only, and refreshed every 10 minutes (or the cache time, if you set it longer) and when the binding changes; it reuses what the tool window just read. *Refresh* in the tool window reloads it. Vault/OpenBao and 1Password index only the bound folder (secret path or item; with an environment layout, Vault also each environment's own path), and Doppler only root configs plus the bound one, to save requests (see their sections) |
+| Keeping up to date | What completion, hints and tooltips know is read in the background, keys only, and refreshed every 10 minutes (or the cache time, if you set it longer) and when the binding changes; it reuses what the tool window just read. *Refresh* in the tool window reloads it. Vault/OpenBao, 1Password and Bitwarden index only the bound folder (secret path or item; with an environment layout, Vault also each environment's own path), and Doppler only root configs plus the bound one, to save requests (see their sections) |
 | Masked hint | `dev ••••••` after code that reads a secret (Settings › Editor › Inlay Hints › EnvBridge) |
 | Inspection *Secret missing in the bound environment* | An `infisical://KEY` whose key doesn't exist, or a variable other environments define but the bound one doesn't. Quick fix: switch environment |
 | Status bar | `Infisical: dev`, click to switch. Production-like environments show a warning icon |
@@ -409,6 +415,65 @@ is refused ("refresh and try again"). Through the CLI, values are handed to `op 
 on standard input, never as `field=value` arguments (which other processes could read); this needs an `op` that accepts piped
 item JSON. EnvBridge checks that the change took effect and says so if it didn't.
 
+### Bitwarden and Vaultwarden
+
+The whole vault is one project (`vault`) with one environment (`default`). **Folders** and **collections** are folders, an
+**item** is a folder inside them, and the item's values are its keys. Presets: **Bitwarden (US)** `https://vault.bitwarden.com`
+and **Bitwarden (EU)** `https://vault.bitwarden.eu`; for a self-hosted Bitwarden or a **Vaultwarden** server, enter its address
+(`https://vault.example.com`; the API is expected under `/api` and `/identity`, as both serve it).
+
+| Reference | Means |
+|---|---|
+| `bw://Database/password` | the password of item *Database*, which is in no folder (or any item, by its ID) |
+| `bw://Work/Database/password` | the password of item *Database* in folder *Work* |
+| `bw://Work/Prod/Database/username` | in the nested folder *Work/Prod* |
+| `bw://Engineering/Shared DB/API_KEY` | custom field *API_KEY* of an organization item in collection *Engineering* |
+| `bw://Work/Database/totp` | the current one-time code, computed from the item's authenticator key (also `otpauth://` keys) |
+| `bw://Work/Database/uri`, `…/notes` | the item's first URI, its notes |
+| `bw://<item ID>/password` | an item by its ID, wherever it is |
+| `bw://Work/Database/*` | every value of the item: username, password, TOTP code, URI, notes and custom fields |
+| `bw://Work/**`, `bw://**` | every value of every item in the folder and its subfolders, or in the whole vault |
+| `bw://Work/Database/password?connection=Personal` | another connection |
+
+- Folders, collections and items are names or IDs. Names are written as they are, spaces included; other special characters can
+  be percent-encoded. Nested folders and collections (`Work/Prod`, Bitwarden's own nesting) are separate segments.
+- A name that matches several folders, collections or items (Bitwarden allows that), or several custom fields of an item, is
+  refused and the message lists the candidates by name and ID: use the ID. Items whose names clash are shown by their IDs.
+- Values: `username`, `password`, `totp`, `uri` and `notes`, then **custom fields** by name (text, hidden and boolean; linked
+  fields have no value of their own and are skipped). Login-only names on other kinds of items (secure notes, cards) name custom
+  fields. Values an organization hides from you (*Hide password*) are listed masked and can't be revealed or copied in the tool
+  window; launches still receive them, as the Bitwarden clients autofill them.
+- The vault is read with one sync per launch (and for the tool window), decrypted in the IDE and kept in memory only; the next
+  read checks the vault's revision first and syncs again only when something changed.
+
+| Method | Setup |
+|---|---|
+| **Email and master password** (default) | Your account's email. **Sign In** asks for the master password in a password dialog, then for a two-step login code if your account uses one (authenticator app or email; with several, you choose; with email, Bitwarden sends the code). A new-device verification code is asked for when Bitwarden asks for one |
+| **Personal API key and master password** | *Account settings › Security › Keys › View API key*: `client_id` (`user.…`) and `client_secret`, kept in the IDE's password storage. The API key skips two-step login; the master password is still needed to decrypt the vault |
+| **Single sign-on (browser)** | The organization's SSO identifier (optional). Opens your web vault's SSO page in the system browser, which redirects back to `http://localhost:8065`–`8070`, then asks for the master password. Needs a server and organization with SSO; accounts without a master password (trusted devices, Key Connector) aren't supported |
+
+**The master password is never stored.** It is asked for in a password dialog each time you sign in, the keys are derived from
+it (PBKDF2 or Argon2id, as the account is set up) and the password is wiped from memory. After the vault is unlocked, the
+decrypted vault key (64 bytes) is kept in the IDE's password storage together with the access and refresh tokens, as this
+connection's session: like Bitwarden's own "stay unlocked" option, restarting the IDE doesn't ask again. **Sign Out** removes it
+all. When the session expires and can't be renewed, sign in again.
+
+**Writing** (tool window *New Secret… / Edit Secret… / Move… / Delete…*, `.env` *Extract value to …*; off with *Read-only*):
+
+| Action | In an item (`/Work/Database`) | In a folder or collection (`/Work`), or at the root (`/`) |
+|---|---|---|
+| New secret | Adds a hidden custom field with that name, or fills an empty `username`, `password`, `totp`, `uri` or `notes`. Refused if the item already has it. A comment is added to the item's notes as `KEY: comment` | Creates a **login** item named with the key, the value as its password (`bw://Work/KEY/password`), the comment as its notes; in a collection, the item belongs to the collection's organization. Refused if an item with that name is there |
+| Edit | Changes the value. Values have no comments: the item's **notes** are shown as the comment, and editing it changes them. A new key renames a custom field (refused for built-in values, and when the item has that name already) | — |
+| Delete | Removes the custom field, or empties a built-in value. **Items are never deleted** | — |
+| Move | Copies the values into the destination item (the stored TOTP key, not its code), then removes them from the source item; without *Overwrite*, a value already in the destination stops the move before anything changes | Not a destination: choose an item |
+
+Each write reads the item, changes only what you changed (every other field, URI, password history entry and attachment stays
+as it is; a changed password goes into the item's password history) and saves it whole, encrypted (AES-256-CBC with
+HMAC-SHA256) with the item's own key or the vault's. If the item changed in Bitwarden since it was read, the save is refused
+("refresh and try again").
+
+**Open in Dashboard**: opens the item in your web vault.
+
 ### Doppler
 
 A Doppler **project** is a project and a **config** is an environment: `dev`, `dev_personal`, `stg`, `prd` and branch configs
@@ -535,6 +600,11 @@ plugin itself (no AWS SDK). Tested against LocalStack and a signature-checking m
   through its environment (`OP_SERVICE_ACCOUNT_TOKEN`), never through its command line, which other processes can read;
   inherited `OP_SESSION_*`, `OP_CONNECT_*` and `OP_SERVICE_ACCOUNT_TOKEN` variables are removed first. Its output is not logged;
   its error text is shown shortened.
+- **Bitwarden**: the master password is never stored; it is asked for in a password dialog, used to derive the keys and wiped.
+  The decrypted vault key and the tokens are kept in the IDE's password storage only (Sign Out removes them), never in settings,
+  logs, URLs or messages; the decrypted vault is kept in memory only. Every encrypted value's HMAC is checked, in constant time,
+  before it is decrypted; values encrypted without one (AES-CBC type 0) or in an unknown way are refused. The SSO callback is bound
+  to the loopback interface, single use, with PKCE (S256) and a `state` check.
 - **AWS**: the secret access key only computes each request's signature and is never sent. Profile credentials stay in the
   AWS files and are read when needed; the AWS CLI gets only the profile name on its command line, and the temporary credentials it
   prints are kept in memory, never logged. IAM Identity Center tokens (and the client registration) are kept in the IDE's password
@@ -557,9 +627,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout and conventions.
 Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 This is an independent, unofficial project. It is not affiliated with, endorsed by or sponsored by Infisical Inc., HashiCorp (an
-IBM company), the OpenBao project, AgileBits Inc., Doppler Inc. or Amazon Web Services, Inc. "Infisical" and the Infisical logo are trademarks of Infisical Inc.;
+IBM company), the OpenBao project, AgileBits Inc., Bitwarden Inc., the Vaultwarden project, Doppler Inc. or Amazon Web Services, Inc. "Infisical" and the Infisical logo are trademarks of Infisical Inc.;
 "HashiCorp" and "Vault" are trademarks of HashiCorp; "OpenBao" is a trademark of the Linux Foundation; "1Password" is a trademark
-of AgileBits Inc.; "Doppler" is a trademark of Doppler Inc.; "AWS" and "AWS Secrets Manager" are trademarks of Amazon.com, Inc. or its affiliates. This plugin uses none of their logos or other brand assets, and it contains none of their source code. It talks
+of AgileBits Inc.; "Bitwarden" is a trademark of Bitwarden Inc.; "Doppler" is a trademark of Doppler Inc.; "AWS" and "AWS Secrets Manager" are trademarks of Amazon.com, Inc. or its affiliates. This plugin uses none of their logos or other brand assets, and it contains none of their source code. It talks
 to their documented APIs, runs the 1Password CLI and AWS CLI the user installed, and reimplements documented behaviour of their CLIs
 (Infisical's browser sign-in callback and `.infisical.yaml`, Vault's OIDC redirect URI and `~/.vault-token`, 1Password's secret
-reference syntax, Doppler's `doppler login` flow and `doppler.yaml`).
+reference syntax, Bitwarden's documented vault encryption and sign-in protocol, Doppler's `doppler login` flow and `doppler.yaml`).

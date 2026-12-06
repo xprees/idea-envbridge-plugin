@@ -501,6 +501,19 @@ interface SignInInteraction {
      * or [canChoose] is false.
      */
     fun <T : Any> choose(title: String, items: List<T>, text: (T) -> String, selected: T? = null): T? = null
+
+    /**
+     * Asks for a secret the flow uses once and never stores (Bitwarden's master password) in a modal password field (shown on
+     * the EDT; this call blocks until the user answers). The caller zeroes the returned array when done. Null when the user
+     * cancelled, or when this interaction can't ask (tests and headless use, by default).
+     */
+    fun askPassword(title: String, prompt: String): CharArray? = null
+
+    /**
+     * Asks for a short text the flow needs once (a two-step login code) in a modal text field; it is not stored. Null when the
+     * user cancelled, or when this interaction can't ask (by default).
+     */
+    fun askText(title: String, prompt: String): String? = null
 }
 
 open class SecretProviderException(
