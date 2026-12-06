@@ -92,9 +92,10 @@ class SecretBindingService(private val project: Project) {
      */
     fun boundProvider(): SecretProvider? {
         val app = SecretsAppSettings.getInstance()
+        // A write-only provider (Cloudflare) can't be bound: nothing could be read from it
         app.connection(ProjectSecretsSettings.getInstance(project).state.connectionId)
-            ?.let { SecretProvider.byId(it.providerId) }?.let { return it }
-        val providers = SecretProvider.all()
+            ?.let { SecretProvider.byId(it.providerId) }?.takeIf { it.readsValues }?.let { return it }
+        val providers = SecretProvider.all().filter { it.readsValues }
         return providers.firstOrNull { app.connectionsOf(it.id).isNotEmpty() } ?: providers.firstOrNull()
     }
 

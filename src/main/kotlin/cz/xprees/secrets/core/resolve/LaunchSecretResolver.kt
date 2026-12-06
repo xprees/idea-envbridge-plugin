@@ -25,7 +25,14 @@ class LaunchSecretResolver(private val project: Project) {
         return envs.values.any { value -> schemes.any { SecretReference.looksLikeReference(value, it) } }
     }
 
-    fun plan(envs: Map<String, String>): EnvResolution.Plan = EnvResolution.plan(envs, schemes())
+    fun plan(envs: Map<String, String>): EnvResolution.Plan = EnvResolution.plan(envs, schemes(), writeOnlySchemes())
+
+    /**
+     * Schemes of providers whose values can't be read ([SecretProvider.readsValues] false) -> why, as a launch warning says it:
+     * their references are left out of launches, terminals and `.env` files instead of failing them.
+     */
+    fun writeOnlySchemes(): Map<String, String> = SecretProvider.all().filter { !it.readsValues }
+        .associate { it.referenceScheme to SecretsBundle.message("resolve.write.only", it.displayName) }
 
     /**
      * Fetches fresh values for every reference of [plan] and applies the user's local overrides. Blocking network I/O and

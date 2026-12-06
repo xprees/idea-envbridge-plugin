@@ -567,6 +567,8 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         val secrets = nodes.filterIsInstance<SecretNode>()
         if (secrets.isEmpty() || secrets.size != nodes.size) return null
         if (secrets.any { it.entry.origin != SecretOrigin.LOCAL }) return null
+        // Nothing to move or copy from a write-only provider (Cloudflare): its values can't be read
+        if (secrets.any { SecretProvider.byId(it.connection.providerId)?.readsValues == false }) return null
         val first = secrets.first()
         return secrets.takeIf { all -> all.all { it.connection.id == first.connection.id && sourceOf(it) == sourceOf(first) } }
     }
@@ -725,8 +727,10 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
 
     /** Changes the value and comment of the selected secret (only one defined in that folder: not imported, not personal). */
     private inner class EditSecretAction : PanelAction(SecretsBundle.message("action.edit.secret"), AllIcons.Actions.EditSource) {
+        // A write-only provider's secrets never show their value, but a new one can be set
         private fun editable(node: SecretNode?): Boolean =
-            node != null && !node.entry.valueHidden && node.entry.origin == SecretOrigin.LOCAL
+            node != null && node.entry.origin == SecretOrigin.LOCAL &&
+                (!node.entry.valueHidden || SecretProvider.byId(node.connection.providerId)?.readsValues == false)
 
         override fun update(e: AnActionEvent) {
             val node = selectedSecret()

@@ -15,7 +15,9 @@ object ProdGuard {
     /** Whether [environment] is a production environment for [project]. */
     fun isProduction(project: Project?, environment: String): Boolean {
         val picked = project?.takeIf { !it.isDisposed }?.let { ProjectSecretsSettings.getInstance(it).productionEnvironments() }.orEmpty()
-        return if (picked.isNotEmpty()) environment in picked else matches(environment)
+        if (picked.isNotEmpty() && environment in picked) return true
+        // Environments named `kind:name` (Cloudflare's `worker:api-prod`, `store:…`) match the pattern by their name too
+        return if (picked.isNotEmpty()) false else matches(environment) || (':' in environment && matches(environment.substringAfter(':')))
     }
 
     /** Whether using or changing secrets of [environment] needs a confirmation (production, and the guard is on). */

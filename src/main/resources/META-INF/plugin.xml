@@ -33,7 +33,7 @@
     <resource-bundle>messages.SecretsBundle</resource-bundle>
 
     <extensionPoints>
-        <!-- Secret managers: Infisical, HashiCorp Vault / OpenBao, 1Password, Bitwarden / Vaultwarden, Bitwarden Secrets Manager, Doppler, AWS Secrets Manager -->
+        <!-- Secret managers: Infisical, HashiCorp Vault / OpenBao, 1Password, Bitwarden / Vaultwarden, Bitwarden Secrets Manager, Doppler, AWS Secrets Manager, Cloudflare (write-only) -->
         <extensionPoint qualifiedName="cz.xprees.secrets.provider" interface="cz.xprees.secrets.core.provider.SecretProvider"
                         dynamic="true"/>
         <!-- Reading and replacing the environment variables of one kind of run configuration -->
@@ -48,6 +48,7 @@
         <provider implementation="cz.xprees.secrets.bws.BwsProvider"/>
         <provider implementation="cz.xprees.secrets.doppler.DopplerProvider"/>
         <provider implementation="cz.xprees.secrets.aws.AwsSecretsManagerProvider"/>
+        <provider implementation="cz.xprees.secrets.cloudflare.CloudflareProvider"/>
         <envPatcher implementation="cz.xprees.secrets.run.ExternalSystemEnvPatcher"/>
         <envPatcher implementation="cz.xprees.secrets.run.CommonParametersEnvPatcher"/>
     </extensions>
