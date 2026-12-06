@@ -30,8 +30,12 @@ import java.time.Duration
  * Security: requests only ever go to [baseUrl]; the API token travels only in the `Authorization` header (never in a URL or
  * on a command line); secret values only in request bodies; redirects are not followed; neither request nor response bodies are
  * logged, and error texts are built from Cloudflare's `errors[].message` only, with every value being written masked out.
+ *
+ * [renew], when given (the short-lived token of the *Wrangler login* method), is asked for a new token after Cloudflare refused
+ * the token ([refusedToken]), and the request is sent once more with it; Cloudflare didn't act on a request whose token it
+ * refused, so sending it again is safe.
  */
-class CloudflareHttp(val baseUrl: String) {
+class CloudflareHttp(val baseUrl: String, private val renew: ((String) -> String?)? = null) {
 
     class Response(val status: Int, val body: String, val headers: Map<String, List<String>> = emptyMap()) {
         val isSuccess: Boolean get() = status in 200..299
@@ -54,6 +58,13 @@ class CloudflareHttp(val baseUrl: String) {
 
     /** Sends [method] to [path] (below the base URL, `/accounts/…`) with the bearer [token] and the JSON body [json] (if any). */
     fun send(method: String, path: String, token: String, query: Map<String, String?> = emptyMap(), json: String? = null): Response {
+        val response = sendOnce(method, path, token, query, json)
+        if (renew == null || !refusedToken(response)) return response
+        val fresh = renew.invoke(token) ?: return response
+        return sendOnce(method, path, fresh, query, json)
+    }
+
+    private fun sendOnce(method: String, path: String, token: String, query: Map<String, String?>, json: String?): Response {
         val target = url(path, query)
         val request = HttpRequest.newBuilder(URI.create(target))
             .timeout(Duration.ofMillis(READ_TIMEOUT_MS))
@@ -167,6 +178,14 @@ class CloudflareHttp(val baseUrl: String) {
         /** [text] with every non-empty value of [redact] replaced by the mask. */
         fun redacted(text: String, redact: Collection<String>): String =
             redact.filter { it.isNotEmpty() }.sortedByDescending { it.length }.fold(text) { acc, value -> acc.replace(value, SecretValue.MASK) }
+
+        /**
+         * Whether Cloudflare refused the token itself: HTTP 401, or a 403 with an authentication error code (10000 "Authentication
+         * error", 9109 "Invalid access token"; Cloudflare answers some expired or invalid tokens so). A 403 can also be a missing
+         * permission, so the renewer decides whether a new token is worth asking for.
+         */
+        fun refusedToken(response: Response): Boolean =
+            response.status == 401 || response.status == 403 && codes(response).any { it == 10000 || it == 9109 }
 
         /** Error codes of the envelope (`errors[].code`). */
         fun codes(response: Response): List<Int> = response.envelope()?.get("errors")?.takeIf { it.isJsonArray }?.asJsonArray

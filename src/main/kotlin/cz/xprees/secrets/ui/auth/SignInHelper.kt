@@ -6,6 +6,7 @@ import com.intellij.openapi.project.Project
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.provider.SecretProviderException
+import cz.xprees.secrets.core.provider.SignOutOffer
 import cz.xprees.secrets.core.resolve.SecretsService
 import cz.xprees.secrets.core.settings.SecretsAppSettings
 import cz.xprees.secrets.run.SecretsNotifications
@@ -41,15 +42,40 @@ object SignInHelper {
 
     fun signOut(project: Project?, connection: SecretConnection, onDone: () -> Unit = {}) {
         object : Task.Backgroundable(project, SecretsBundle.message("signout.progress", connection.name), false) {
+            private var offer: SignOutOffer? = null
+
             override fun run(indicator: ProgressIndicator) {
-                SecretsService.getInstance().client(connection).signOut()
+                val client = SecretsService.getInstance().client(connection)
+                client.signOut()
+                offer = client.signOutOffer()
             }
 
             override fun onFinished() {
                 SecretsService.getInstance().invalidate(connection.id)
                 SecretsAppSettings.getInstance().fireChanged()
+                offer?.let { offer(project, connection, it) }
                 onDone()
             }
         }.queue()
+    }
+
+    /** Offers what else Sign Out could do outside the IDE; nothing happens unless the user clicks the action. */
+    private fun offer(project: Project?, connection: SecretConnection, offer: SignOutOffer) {
+        SecretsNotifications.info(
+            project,
+            SecretsBundle.message("signout.done", connection.name),
+            offer.text,
+            listOf(
+                offer.actionText to {
+                    object : Task.Backgroundable(project, offer.actionText, false) {
+                        override fun run(indicator: ProgressIndicator) = offer.run()
+
+                        override fun onSuccess() = SecretsNotifications.info(project, offer.actionText, SecretsBundle.message("signout.offer.done"))
+
+                        override fun onThrowable(error: Throwable) = SecretsNotifications.error(project, offer.actionText, error.message ?: error.toString())
+                    }.queue()
+                },
+            ),
+        )
     }
 }

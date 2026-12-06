@@ -55,7 +55,7 @@ cz.xprees.secrets
                AwsGrammar and AwsSecretNames (aws-sm://), AwsNameLayout (name <-> project/environment per connection),
                AwsMemory (listing and values in memory), AwsSso (IAM Identity Center sign-in)
   cloudflare/  CloudflareProvider, CloudflareClient, CloudflareApi / CloudflareHttp (REST v4), CloudflareGrammar (cloudflare://),
-               CloudflareCredentials (API token; later `wrangler auth token`). Write-only: lists names, never reads values
+               CloudflareCredentials (API token, or WranglerLogin: `wrangler auth token`). Write-only: lists names, never reads values
                wrangler/: Wrangler file model (TOML, JSON), CloudflareIndex, completion / inspection / navigation
   run/         launch-time injection: SecretsProgramRunner (clone-and-delegate), EnvPatcher extension point, per-tech patchers
   ui/          tool window, settings pages, login dialogs, notifications
@@ -2370,7 +2370,7 @@ what `wrangler secret put` writes). Unlike every other provider, Cloudflare is *
 secret, `env.MY_SECRET` for a Workers secret). So EnvBridge treats Cloudflare as a place secrets are **pushed to and listed
 from**, never read from.
 
-### The plan (five PRs; later ones follow this section)
+### The plan (five PRs, all done)
 
 1. **Provider and tool window** (this PR, done): an API-token connection; accounts, stores, Workers and secret names in the
    tool window; New / Edit (set a value) / Delete, scopes and comments of store secrets; resolution skips Cloudflare.
@@ -2390,9 +2390,10 @@ from**, never read from.
    `.dev.vars.<env>` (owner-only, `.gitignore` offered); *Seed Local Secrets Store…* runs the project's own
    `wrangler secrets-store secret create` (local, value on stdin); an inspection for `secrets.required` names a `.dev.vars` file
    lacks.
-5. **`wrangler login` method**: a second auth method that gets a token from `wrangler auth token` (the Wrangler CLI's OAuth
-   session; argv names no secret, stdout parsed in memory, never logged), implementing `CloudflareCredentials` so the client
-   doesn't change. Wrangler's token expires; it is asked for per operation, not stored.
+5. **`wrangler login` method** (done, see "Sign-in: Wrangler login" below): a second auth method that gets a token from
+   `wrangler auth token --json` (the Wrangler CLI's OAuth session; argv names no secret, stdout parsed in memory, never logged),
+   implementing `CloudflareCredentials` so the client doesn't change. The token is kept in memory for a few minutes and fetched
+   again when Cloudflare refuses it; never stored.
 
 ### Model mapping
 
@@ -2472,13 +2473,74 @@ no redirects, HTTP/1.1, 10 s / 30 s).
 
 ### Sign-in
 
-One method, `api-token`: the token is the connection's secret option (`CredentialVault` slot `option.apiToken`, PasswordSafe),
+Two methods. `api-token`: the token is the connection's secret option (`CredentialVault` slot `option.apiToken`, PasswordSafe),
 entered in the connection dialog's password field, never in settings XML, URLs, argv or logs. *Account ID* is optional (only that
 account; required for an account-owned token, which is verified under it). Sign In verifies the token (status must be `active`)
 and that it sees at least one account; the account text is "API token `<id prefix>`… (*account* or N accounts)". Sign Out forgets
 the token (it isn't revoked: it is the user's). Permissions, shown in the method's description and the error of every 403:
 **Account › Secrets Store Read** and **Account › Workers Scripts Read** to list, **Edit** on each to write. A token missing one of
-them still lists the other (the listing note says what couldn't be read). `CloudflareCredentials` is the seam for PR 5.
+them still lists the other (the listing note says what couldn't be read). `CloudflareCredentials` is where the token comes from
+(`PastedToken` or `WranglerLogin`, below); the client is the same for both.
+
+### Sign-in: Wrangler login (PR 5)
+
+Method `wrangler-login` (`WranglerLogin` implements `CloudflareCredentials`; `WranglerCli` runs Wrangler). Checked against the
+npm `wrangler` package (`wrangler-dist/cli.js`) of 4.171.0 (latest, 2026-12-03), 4.57.0 and older releases, and the docs pages
+developers.cloudflare.com/workers/wrangler/commands/general/ (`auth token`, `login`, `logout`), …/fundamentals/api/get-started/
+token-formats/ and …/workers/wrangler/profiles/:
+
+- **`wrangler auth token [--json]`** exists since **4.57.0** (2026-01-07; 4.56.0 doesn't have it). With `--json` it prints one
+  JSON object (`JSON.stringify(…, null, 4)` in 4.171, `2` in 4.57) and no banner: `{"type": "oauth", "token": "…"}` for a
+  `wrangler login` session; `api_token` / `api_key` when `CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_API_KEY` + `CLOUDFLARE_EMAIL`
+  (and their deprecated `CF_` names) are set, which take precedence. The OAuth token is read from the stored session and, when
+  its stored expiry has passed, **refreshed first** with the refresh token (written back); if there is no session or the refresh
+  fails (also when the auth server is unreachable) it fails with "Not logged in. Please run \`wrangler login\` to authenticate."
+  (exit code 1, on stderr). OAuth access tokens start with `cfoat_` (docs). Their lifetime is the server's `expires_in`, which
+  Wrangler stores; it isn't printed, and wasn't measurable here (no live login).
+- **Storage**: Wrangler keeps the session in `default.toml` under its global config directory (`~/.wrangler/config/` when that
+  legacy directory exists, else the XDG config path `…/.wrangler/config/`), or encrypted with a key in the OS keychain
+  (`wrangler login --use-keyring`). EnvBridge never reads it: only the command.
+- **Profiles** (Wrangler 2026-07+): a named login can be activated per directory; the nearest activated ancestor of the working
+  directory wins, else the default profile of `wrangler login`. EnvBridge runs Wrangler in an empty directory of its own
+  (`<IDE system dir>/envbridge-wrangler`), so the default profile is used and no project's `.env` or profile is picked up.
+  Choosing a named profile (`--profile`) isn't offered yet.
+- **Default scopes** (`DefaultScopes` in Wrangler; requested when `wrangler login` gets no `--scopes`): include `account:read`,
+  `user:read`, `workers_scripts:write` (always) and `secrets_store:write` (since **4.4.0**; 4.0–4.3 lack it). That is what
+  EnvBridge needs (accounts, Workers scripts and their secrets, Secrets Store read and write). A login made with
+  `--scopes` lacking them fails with 403, whose error names the scopes and says to run `wrangler login` again without `--scopes`.
+  EnvBridge never passes `--scopes` itself: that would narrow the user's CLI login.
+- **`wrangler login`** starts a callback server on `localhost:8976`, opens the system browser and gives up after 2 minutes;
+  `wrangler logout` revokes the refresh token and deletes the stored session (of the default profile).
+
+How EnvBridge uses it:
+
+- **Which Wrangler**: the connection's *Wrangler path* (absolute, checked to be a file), else `wrangler` (`wrangler.cmd` /
+  `.exe` on Windows) on the IDE's shell PATH (absolute entries only, no `node_modules/.bin` entry) or in the usual global install
+  directories (Homebrew, `/usr/local/bin`, `~/.npm-global/bin`, Volta, Bun, pnpm, `%APPDATA%\npm`). **Never** the project's
+  `node_modules/.bin/wrangler` (connections are application-wide and sign-in hands the program the user's Cloudflare login, so a
+  repository must not choose it; PR 4's local seeding uses the project's Wrangler, behind the trusted-project gate, because it
+  runs project tooling on purpose) and never `npx` (it may download and run a package).
+- **Running it**: `ProcessBuilder`, no shell, argv fixed (`auth token --json`, `login`, `logout`), stdin closed, the IDE's shell
+  environment (so `node` is found) **without** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_EMAIL`, their `CF_`
+  forms, `WRANGLER_OUTPUT_FILE_PATH` / `_DIRECTORY` and `WRANGLER_LOG`, plus `WRANGLER_SEND_METRICS=false`, `NO_COLOR=1`.
+  Timeouts: 60 s (`auth token`, `logout`), 180 s (`login`); `login` is cancellable from the progress.
+- **Output** (untrusted): stdout is read fully on its own thread, at most 64 KiB (more is refused), the text from the first `{`
+  to the last `}` parsed; it must be an object with `type: "oauth"` and a `token` of 16–4096 token characters
+  (`[A-Za-z0-9._~+/=-]`), else refused with a message that never repeats the output. Errors show Wrangler's last three stderr lines,
+  escape sequences removed, `cfoat_…` and any 40+ character token-like word masked, capped at 300 characters.
+- **Token handling**: in memory only (a map per connection), reused for 5 minutes, never logged, never in argv, URLs or
+  settings. PasswordSafe keeps only the "signed in" marker in the session slot (as the AWS profile and 1Password desktop methods),
+  so background features (the Wrangler editor's names) don't run Wrangler for a connection nobody signed in to.
+- **Refresh**: `CloudflareHttp` takes an optional `renew` hook. When Cloudflare refuses the token (HTTP 401, or 403 with code
+  10000 / 9109), the hook is asked for a new one and the request is sent once more (Cloudflare didn't act on it). `WranglerLogin`
+  answers with a token another thread already fetched, else runs `wrangler auth token` again, unless the refused token was
+  fetched less than 30 s ago (then the 403 is a missing permission, and Wrangler isn't run again for nothing).
+- **Sign In**: `wrangler auth token`; on "Not logged in" the user is asked (`SignInInteraction.confirm`, *Run wrangler login*;
+  headless interactions decline) before `wrangler login` runs, then `auth token` again. The token is checked by listing accounts
+  (`/user/tokens/verify` is for API tokens only); none visible → CONFIGURATION with the scopes hint. Account text "Wrangler login
+  (*account* or N accounts)". *Account ID* narrows to one account as for API tokens.
+- **Sign Out** forgets the marker and the token. `SecretsClient.signOutOffer` (new SPI, default null) lets it offer more that
+  reaches outside the IDE: `SignInHelper` shows a notification with *Run wrangler logout*, run only on that click.
 
 ### Writes
 
@@ -2691,6 +2753,15 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
   ticked, owner-only, `.gitignore` offered once, declined confirmation writes nothing) and with references (explicit environment);
   the production prompt; the inspection and its quick-fix; seeding (value only on stdin, masked failure, no `wrangler`, a fake
   `wrangler` script checking argv and stdin).
+- `WranglerLoginPlatformTest` (`FakeWrangler`, a shell script answering `auth token --json`, `login` and `logout` from state
+  files and logging argv and environment): the method's options, sign-in with fixed argv in a clean environment (credential
+  variables removed, metrics off, EnvBridge's own empty directory) and only the marker in the password storage, the token only in
+  the `Authorization` header and reused from memory, refetched after the TTL, the account option, not logged in → the question →
+  `wrangler login` → retry (declined and headless: no login), a failed login with tokens masked, a refused (401) token renewed
+  once and the request sent again, a fresh token refused with 403 not renewed, a session Wrangler can't renew, malformed /
+  oversized / `api_token` / bad-token output refused without repeating it (a banner line tolerated), the binary from settings,
+  else PATH, never `node_modules/.bin` or relative entries, Sign Out forgetting the token and offering `wrangler logout` only,
+  a hanging Wrangler timing out.
 - `CloudflareIntegrationTest` (opt-in, `OptionalAccountTests`): with `ENVBRIDGE_IT_CF_API_TOKEN` and `ENVBRIDGE_IT_CF_ACCOUNT_ID`
   (optionally `ENVBRIDGE_IT_CF_WORKER`, a throwaway Worker) it signs in, lists, creates, changes and deletes a store secret (and a
   Worker secret) on a real account; it skips otherwise.
@@ -2705,6 +2776,10 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
   `POST` creates none of its secrets is assumed (the retry re-lists first, so a partly applied batch is reported, not duplicated).
 - Sync compares names only; it can't tell whether an existing value is already the same.
 - The tool window hides Cloudflare like any other connection while *Only use the bound project* is on (use *Show All*).
+- Wrangler login: not tried against a live login. Unverified: the OAuth token's lifetime, whether an expired OAuth token gets
+  401 or 403 (both are handled), and Wrangler on Windows (`wrangler.cmd` is started through `cmd.exe` by the JDK; argv is fixed,
+  so nothing of the user's or a repository's reaches it). Named auth profiles and the device flow (`wrangler login --device`, for
+  remote machines) aren't offered; Wrangler opens the browser itself, so a missing browser shows as Wrangler's timeout.
 
 ## Threat model (summary)
 
@@ -2726,6 +2801,7 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
 | A concurrent change to an AWS secret silently overwritten by a read-modify-write | Writes go to a version that isn't current yet and become current only through `UpdateSecretVersionStage` with `RemoveFromVersionId` = the version read; AWS refuses the move if anything else became current meanwhile. |
 | IAM Identity Center tokens leaking | Access and refresh tokens and the client secret live in PasswordSafe only, go only to AWS's OIDC and portal endpoints of the configured region (request bodies, the `x-amz-sso_bearer_token` header), never into URLs, logs or messages; role credentials stay in memory; sign-out logs out on the portal. The device code is phishing-resistant as for Doppler: the IDE shows the code it asked for, only an `https` verification address is opened. |
 | Cloudflare API token or values exposed | The token lives in PasswordSafe only and goes only in the `Authorization` header to the connection's API address; values go only into request bodies (Cloudflare never returns them); error texts carry only Cloudflare's `errors[].message` with the written value masked out. A write-only reference is never passed to a process, not even as its text. |
+| Wrangler login token exposed, or a repository choosing the program that gets it | The OAuth token comes from `wrangler auth token --json` run without a shell, with fixed argv, closed stdin, credential variables removed and an empty working directory of EnvBridge's own; stdout is capped, parsed in memory, validated and never logged; the token lives in memory only (PasswordSafe holds a "signed in" marker) and goes only in the `Authorization` header. The binary is the connection's configured path or a global `wrangler`, never a project's `node_modules/.bin` or `npx`. `wrangler login` / `logout` run only after the user agrees. |
 | Values for `wrangler dev` left on disk or committed | Launches pass values only through the process environment (in memory). Plain values go into `.dev.vars` only by an explicit action with a confirmation and the production guard, written owner-only by an atomic move, with a `.gitignore` entry offered; references in `.env` are preferred. Seeding the local store sends each value on `wrangler`'s stdin, never argv, and needs a trusted project. |
 | Phishing of a device-code style sign-in (Doppler) | The IDE shows the code it asked for and tells the user to approve only if the browser shows the same one; the polling code never leaves the IDE except to Doppler, in a request body; only an `https` sign-in address is opened. |
 | Secret values copied into a committed `.env.example` | *Update .env.example* and the template fix write `KEY=` only, *Create .env from Template…* writes references (binding comments); no template feature reads a secret's value. Templates get no plaintext-secret warnings or binding intentions, so nothing suggests putting a reference or value there. |

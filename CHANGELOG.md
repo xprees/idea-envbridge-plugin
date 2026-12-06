@@ -34,6 +34,12 @@
   overwritten when ticked. *Seed Local Secrets Store…* runs the project's `wrangler secrets-store secret create` locally with each
   value on stdin. An inspection marks `secrets.required` names a `.dev.vars` file lacks, with the fill as quick-fix. Values never
   appear in logs, command lines or notifications
+- **Wrangler login for Cloudflare.** A second Cloudflare sign-in method that reuses the Wrangler CLI's browser login instead of a
+  pasted API token: Sign In runs `wrangler auth token --json` (Wrangler 4.57.0+, global install or a path you set; never a
+  project's `node_modules/.bin/wrangler`), and when Wrangler isn't logged in asks before running `wrangler login`, which opens
+  the browser. The OAuth token is kept in memory only, fetched again after a few minutes or when Cloudflare refuses it, and never
+  logged or put on a command line; Wrangler's output is size-capped and checked. Sign Out forgets it and offers (never runs on its
+  own) `wrangler logout`. Everything else Cloudflare does works the same with either method
 - **Bitwarden and Vaultwarden.** A new secret manager: `bw://Work/Database/password` reads a value of a vault item, from a
   folder or collection (nested ones as more segments; names or IDs), an item and a field: `username`, `password`, `totp` (the
   current code, computed from the stored key; `otpauth://` keys too), `uri`, `notes` or a custom field (text, hidden, boolean).
