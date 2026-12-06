@@ -44,5 +44,17 @@ docker run -d --name envbridge-it-vaultwarden -p 127.0.0.1:8180:80 \
   -e SIGNUPS_ALLOWED=true -e SIGNUPS_VERIFY=false -e I_REALLY_WANT_VOLATILE_STORAGE=true -e DOMAIN=http://127.0.0.1:8180 \
   -e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 -e UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 -e UNAUTHENTICATED_RATELIMIT_SECONDS=1 \
   "$VAULTWARDEN_IMAGE" >/dev/null
+# The same over HTTPS, for the Bitwarden CLI (bw refuses plain http:// even on loopback): a throwaway self-signed certificate
+# for 127.0.0.1, which the tests hand to bw as NODE_EXTRA_CA_CERTS
+VAULTWARDEN_TLS_DIR="$PWD/build/integration/vaultwarden-tls"
+mkdir -p "$VAULTWARDEN_TLS_DIR"
+openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" \
+  -keyout "$VAULTWARDEN_TLS_DIR/key.pem" -out "$VAULTWARDEN_TLS_DIR/cert.pem" 2>/dev/null
+chmod 644 "$VAULTWARDEN_TLS_DIR/key.pem" "$VAULTWARDEN_TLS_DIR/cert.pem"
+docker run -d --name envbridge-it-vaultwarden-tls -p 127.0.0.1:8543:80 -v "$VAULTWARDEN_TLS_DIR:/ssl:ro" \
+  -e ROCKET_TLS='{certs="/ssl/cert.pem",key="/ssl/key.pem"}' \
+  -e SIGNUPS_ALLOWED=true -e SIGNUPS_VERIFY=false -e I_REALLY_WANT_VOLATILE_STORAGE=true -e DOMAIN=https://127.0.0.1:8543 \
+  -e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 -e UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 -e UNAUTHENTICATED_RATELIMIT_SECONDS=1 \
+  "$VAULTWARDEN_IMAGE" >/dev/null
 
 scripts/integration/setup.sh

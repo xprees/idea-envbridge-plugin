@@ -68,8 +68,8 @@ handed to the process in memory. Nothing is written to disk.</p>
       a folder or collection, an item and a field (<code>username</code>, <code>password</code>, <code>totp</code> as the current
       code, <code>uri</code>, <code>notes</code> or a custom field), or <code>bw://Work/Database/*</code> for every value of an
       item. Sign in with your email and master password (two-step login with an authenticator app or email code), a personal API
-      key, or single sign-on in the browser. The vault is decrypted in the IDE (no Bitwarden CLI needed); the <b>master password is
-      never stored</b>. Create, edit, move and delete values of items; items themselves are never deleted</li>
+      key, or single sign-on in the browser. The vault is decrypted in the IDE (no Bitwarden CLI needed), or read through the
+      <b>Bitwarden CLI</b> if you prefer; the <b>master password is never stored</b>. Create, edit, move and delete values of items; items themselves are never deleted</li>
   <li><b>Doppler</b>: <code>DB_PASSWORD=doppler://DB_PASSWORD</code> from the bound config, <code>doppler://prd:DB_PASSWORD</code>
       from another, or <code>doppler://*</code> for every secret of a config. Sign in <b>through the system browser</b> (like
       <code>doppler login</code>) or with a personal, service account or service token; reads the CLI's <code>doppler.yaml</code>.
@@ -451,12 +451,26 @@ and **Bitwarden (EU)** `https://vault.bitwarden.eu`; for a self-hosted Bitwarden
 | **Email and master password** (default) | Your account's email. **Sign In** asks for the master password in a password dialog, then for a two-step login code if your account uses one (authenticator app or email; with several, you choose; with email, Bitwarden sends the code). A new-device verification code is asked for when Bitwarden asks for one |
 | **Personal API key and master password** | *Account settings › Security › Keys › View API key*: `client_id` (`user.…`) and `client_secret`, kept in the IDE's password storage. The API key skips two-step login; the master password is still needed to decrypt the vault |
 | **Single sign-on (browser)** | The organization's SSO identifier (optional). Opens your web vault's SSO page in the system browser, which redirects back to `http://localhost:8065`–`8070`, then asks for the master password. Needs a server and organization with SSO; accounts without a master password (trusted devices, Key Connector) aren't supported |
+| **Bitwarden CLI: email + password** | Like *Email and master password*, but through the [Bitwarden CLI](https://bitwarden.com/help/cli/) (`npm install -g @bitwarden/cli`, Homebrew, snap, Chocolatey…), found on `PATH` or in the usual install locations, or its path. Two-step login codes are asked for the same way |
+| **Bitwarden CLI: API key** | Like *Personal API key and master password*, through the Bitwarden CLI: `client_id` and `client_secret`, kept in the IDE's password storage and handed to `bw` only in its environment (`BW_CLIENTID`, `BW_CLIENTSECRET`), then `bw unlock` with the master password |
+| **Bitwarden CLI: SSO** | Single sign-on in the browser `bw login --sso` opens (SSO identifier optional), then `bw unlock` with the master password |
 
 **The master password is never stored.** It is asked for in a password dialog each time you sign in, the keys are derived from
 it (PBKDF2 or Argon2id, as the account is set up) and the password is wiped from memory. After the vault is unlocked, the
 decrypted vault key (64 bytes) is kept in the IDE's password storage together with the access and refresh tokens, as this
 connection's session: like Bitwarden's own "stay unlocked" option, restarting the IDE doesn't ask again. **Sign Out** removes it
-all. When the session expires and can't be renewed, sign in again.
+all. When the session expires and can't be renewed, sign in again. With the **Bitwarden CLI**, the master password is handed
+to `bw login` / `bw unlock` only in an environment variable of that one process (`--passwordenv`), and the session key `bw`
+returns (`BW_SESSION`) is what is kept in the password storage; Sign Out also logs `bw` out and deletes its data directory.
+
+**The Bitwarden CLI methods** give each connection its own `bw` data directory under the IDE's system directory, so your own
+`bw` login and server setting are never touched. They need an `https://` server address (`bw` refuses plain `http://`); for a
+server with its own certificate authority, start the IDE with `NODE_EXTRA_CA_CERTS` pointing to its certificate. They are
+**slower** than the built-in client: each `bw` call takes about a second, and a vault read more than 10 seconds old syncs again
+(the built-in client checks the vault's revision date instead). **Password hashing**: when an account still uses fewer than
+600,000 PBKDF2 rounds (older accounts), `bw` permanently raises it to 600,000 while signing in. Your master password and vault
+stay the same, but your other devices are logged out and sign in again with the same password. EnvBridge reads the account's
+settings first and asks before letting `bw` do that (Cancel stops the sign-in); the built-in methods never change them.
 
 **Writing** (tool window *New Secret… / Edit Secret… / Move… / Delete…*, `.env` *Extract value to …*; off with *Read-only*):
 
@@ -604,7 +618,10 @@ plugin itself (no AWS SDK). Tested against LocalStack and a signature-checking m
   The decrypted vault key and the tokens are kept in the IDE's password storage only (Sign Out removes them), never in settings,
   logs, URLs or messages; the decrypted vault is kept in memory only. Every encrypted value's HMAC is checked, in constant time,
   before it is decrypted; values encrypted without one (AES-CBC type 0) or in an unknown way are refused. The SSO callback is bound
-  to the loopback interface, single use, with PKCE (S256) and a `state` check.
+  to the loopback interface, single use, with PKCE (S256) and a `state` check. With the Bitwarden CLI, neither the master
+  password, the API key nor `BW_SESSION` is ever on `bw`'s command line: they reach it only in its environment (the password
+  under a random variable name, for `--passwordenv`), inherited `BW_*` variables are removed, values written go to `bw` on
+  stdin, and `bw` runs with its own data directory (`BITWARDENCLI_APPDATA_DIR`) per connection.
 - **AWS**: the secret access key only computes each request's signature and is never sent. Profile credentials stay in the
   AWS files and are read when needed; the AWS CLI gets only the profile name on its command line, and the temporary credentials it
   prints are kept in memory, never logged. IAM Identity Center tokens (and the client registration) are kept in the IDE's password

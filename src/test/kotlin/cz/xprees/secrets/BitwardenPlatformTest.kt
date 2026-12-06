@@ -142,9 +142,17 @@ class BitwardenPlatformTest : BasePlatformTestCase() {
         assertThat(provider.switchesEnvironments).isFalse()
         assertThat(provider.namesIgnoreCase).isTrue()
         assertThat(provider.instancePresets.map { it.second }).containsExactly("https://vault.bitwarden.com", "https://vault.bitwarden.eu")
-        assertThat(provider.authMethods.map { it.id }).containsExactly("password", "api-key", "sso")
+        assertThat(provider.authMethods.map { it.id }).containsExactly("password", "api-key", "sso", "cli-password", "cli-api-key", "cli-sso")
         provider.authMethods.forEach { assertThat(it.description).containsIgnoringCase("master password").contains("never stored").contains("password storage") }
         assertThat(provider.authMethod("sso")!!.description).contains("SSO enabled")
+        // The CLI methods mirror the native ones, each with only its own fields
+        fun fields(id: String) = provider.authMethod(id)!!.let { m -> m.options.map { it.key } to m.secretOptions.map { it.key } }
+        assertThat(fields("cli-password")).isEqualTo(listOf("email", "bwPath") to emptyList<String>())
+        assertThat(fields("cli-api-key")).isEqualTo(listOf("bwPath") to listOf("clientId", "clientSecret"))
+        assertThat(fields("cli-sso")).isEqualTo(listOf("ssoIdentifier", "bwPath") to emptyList<String>())
+        listOf("cli-password", "cli-api-key", "cli-sso").forEach {
+            assertThat(provider.authMethod(it)!!.description).contains("about a second per bw call", "10 seconds", "600,000", "asks first")
+        }
     }
 
     fun `test password sign-in derives the keys, wipes the password and stores only the session`() {

@@ -74,6 +74,9 @@ class MockBitwarden(
 
     @Volatile var newPrelogin = true
 
+    /** The PBKDF2 iterations prelogin reports (the vault's keys still use [kdfIterations]): for the CLI's KDF consent. */
+    @Volatile var preloginIterations = kdfIterations
+
     val accessTokens: MutableMap<String, Long> = ConcurrentHashMap()
     private val refreshTokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val ssoCodes = ConcurrentHashMap<String, String>()
@@ -257,9 +260,9 @@ class MockBitwarden(
             "/identity/accounts/prelogin/password" -> if (!newPrelogin) respond(exchange, 404, "") else respond(
                 exchange,
                 200,
-                """{"kdf":0,"kdfIterations":$kdfIterations,"kdfMemory":null,"kdfParallelism":null,"kdfSettings":{"kdfType":0,"iterations":$kdfIterations,"memory":null,"parallelism":null},"salt":null}""",
+                """{"kdf":0,"kdfIterations":$preloginIterations,"kdfMemory":null,"kdfParallelism":null,"kdfSettings":{"kdfType":0,"iterations":$preloginIterations,"memory":null,"parallelism":null},"salt":null}""",
             )
-            "/identity/accounts/prelogin" -> respond(exchange, 200, """{"kdf":0,"kdfIterations":$kdfIterations,"kdfMemory":null,"kdfParallelism":null}""")
+            "/identity/accounts/prelogin" -> respond(exchange, 200, """{"kdf":0,"kdfIterations":$preloginIterations,"kdfMemory":null,"kdfParallelism":null}""")
             "/identity/connect/token" -> token(exchange, request)
             else -> respond(exchange, 404, "{}")
         }

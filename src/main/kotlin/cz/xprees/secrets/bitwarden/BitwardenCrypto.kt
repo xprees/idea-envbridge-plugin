@@ -74,6 +74,12 @@ object BitwardenCrypto {
 
     /** KDF settings as the server reports them (prelogin, token response). [memory] is in MiB. */
     data class Kdf(val type: KdfType, val iterations: Int, val memory: Int? = null, val parallelism: Int? = null) {
+        /**
+         * PBKDF2 below Bitwarden's current default of [RECOMMENDED_PBKDF2_ITERATIONS]: what the official clients (the CLI on
+         * login) upgrade, and what EnvBridge offers to upgrade.
+         */
+        val isWeak: Boolean get() = type == KdfType.PBKDF2 && iterations < RECOMMENDED_PBKDF2_ITERATIONS
+
         /** Refuses settings below what Bitwarden's clients accept at login (a server must not weaken the derivation). */
         fun validate(): Kdf {
             when (type) {
@@ -91,6 +97,9 @@ object BitwardenCrypto {
             throw SecretProviderException(Kind.SERVER, "The server asks for unsupported or too weak key derivation settings ($what)")
 
         companion object {
+            /** Bitwarden's default PBKDF2 iterations since 2023, and the minimum its clients upgrade weaker accounts to. */
+            const val RECOMMENDED_PBKDF2_ITERATIONS = 600_000
+
             fun of(type: Int, iterations: Int, memory: Int?, parallelism: Int?): Kdf = when (type) {
                 0 -> Kdf(KdfType.PBKDF2, iterations)
                 1 -> Kdf(KdfType.ARGON2ID, iterations, memory, parallelism)

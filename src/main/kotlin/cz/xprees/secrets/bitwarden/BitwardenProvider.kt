@@ -32,7 +32,8 @@ import javax.swing.Icon
 /**
  * Bitwarden and Vaultwarden (unofficial integration, not affiliated with Bitwarden): the vault is one project, folders and
  * collections and their items are folders, and an item's values are its secrets (see [BitwardenGrammar] and [BitwardenTree]).
- * Read and written through the native client of the Bitwarden API ([BitwardenNative]).
+ * Read and written through the native client of the Bitwarden API ([BitwardenNative]), or through the Bitwarden CLI the user
+ * installed ([BitwardenCli]).
  */
 class BitwardenProvider : SecretProvider {
     override val id: String = ID
@@ -111,11 +112,20 @@ object BitwardenAuthMethods {
     const val PASSWORD = "password"
     const val API_KEY = "api-key"
     const val SSO = "sso"
+    const val CLI_PASSWORD = "cli-password"
+    const val CLI_API_KEY = "cli-api-key"
+    const val CLI_SSO = "cli-sso"
+
+    /** The methods that run the Bitwarden CLI ([BitwardenCli]); the others use the native client ([BitwardenNative]). */
+    val CLI_METHODS = setOf(CLI_PASSWORD, CLI_API_KEY, CLI_SSO)
 
     const val OPTION_EMAIL = "email"
     const val OPTION_CLIENT_ID = "clientId"
     const val OPTION_CLIENT_SECRET = "clientSecret"
     const val OPTION_SSO_IDENTIFIER = "ssoIdentifier"
+    const val OPTION_BW_PATH = "bwPath"
+
+    private val CLI_LINK = SetupLink(SecretsBundle.message("auth.link.bitwarden.cli")) { _ -> "https://bitwarden.com/help/cli/" }
 
     private val API_KEY_LINK = SetupLink(SecretsBundle.message("auth.link.bitwarden.apikey")) { base ->
         "${BitwardenUrls.of(base).webVault}/#/settings/security/security-keys"
@@ -166,6 +176,53 @@ object BitwardenAuthMethods {
                 ),
             ),
         ),
+        AuthMethod(
+            id = CLI_PASSWORD,
+            displayName = SecretsBundle.message("auth.bitwarden.cli.password.name"),
+            description = SecretsBundle.message("auth.bitwarden.cli.password.description"),
+            options = listOf(
+                AuthOption(OPTION_EMAIL, SecretsBundle.message("auth.bitwarden.option.email.label"), validate = ::validateEmail),
+                bwPathOption(),
+            ),
+            setupLinks = listOf(CLI_LINK),
+        ),
+        AuthMethod(
+            id = CLI_API_KEY,
+            displayName = SecretsBundle.message("auth.bitwarden.cli.apikey.name"),
+            description = SecretsBundle.message("auth.bitwarden.cli.apikey.description"),
+            options = listOf(bwPathOption()),
+            secretOptions = listOf(
+                AuthOption(
+                    OPTION_CLIENT_ID,
+                    SecretsBundle.message("auth.bitwarden.option.clientId.label"),
+                    validate = { if (it.trim().startsWith("user.")) null else SecretsBundle.message("auth.bitwarden.option.clientId.invalid") },
+                ),
+                AuthOption(OPTION_CLIENT_SECRET, SecretsBundle.message("auth.bitwarden.option.clientSecret.label")),
+            ),
+            setupLinks = listOf(CLI_LINK, API_KEY_LINK),
+        ),
+        AuthMethod(
+            id = CLI_SSO,
+            displayName = SecretsBundle.message("auth.bitwarden.cli.sso.name"),
+            description = SecretsBundle.message("auth.bitwarden.cli.sso.description"),
+            options = listOf(
+                AuthOption(
+                    OPTION_SSO_IDENTIFIER,
+                    SecretsBundle.message("auth.bitwarden.option.ssoIdentifier.label"),
+                    required = false,
+                    hint = SecretsBundle.message("auth.bitwarden.option.cliSsoIdentifier.hint"),
+                ),
+                bwPathOption(),
+            ),
+            setupLinks = listOf(CLI_LINK),
+        ),
+    )
+
+    private fun bwPathOption() = AuthOption(
+        OPTION_BW_PATH,
+        SecretsBundle.message("auth.bitwarden.option.bwPath.label"),
+        required = false,
+        hint = SecretsBundle.message("auth.bitwarden.option.bwPath.hint"),
     )
 
     private fun validateEmail(value: String): String? =
@@ -180,6 +237,7 @@ class BitwardenClient(private val connection: SecretConnection, backendOverride:
     private val backend: BitwardenBackend by lazy {
         backendOverride ?: when (connection.authMethodId) {
             BitwardenAuthMethods.PASSWORD, BitwardenAuthMethods.API_KEY, BitwardenAuthMethods.SSO -> BitwardenNative(connection)
+            in BitwardenAuthMethods.CLI_METHODS -> BitwardenCli(connection)
             else -> throw SecretProviderException(Kind.CONFIGURATION, "Unknown sign-in method '${connection.authMethodId}'")
         }
     }

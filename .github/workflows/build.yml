@@ -171,6 +171,10 @@ jobs:
       - name: Start Vault, OpenBao, Infisical, LocalStack and Vaultwarden
         run: scripts/integration/start.sh
 
+      # The Bitwarden CLI, for the Bitwarden CLI tests (pinned: bump it on purpose and run the integration tests)
+      - name: Install the Bitwarden CLI
+        run: npm install -g @bitwarden/cli@2026.11.1
+
       # 1Password's CLI, for the 1Password tests (only when the repository has a service account token for them)
       - name: Install the 1Password CLI
         if: ${{ env.HAS_OP_TOKEN == 'true' }}
@@ -194,7 +198,7 @@ jobs:
       - name: Server logs
         if: ${{ failure() }}
         run: |
-          for c in envbridge-it-vault envbridge-it-openbao envbridge-it-infisical envbridge-it-localstack envbridge-it-vaultwarden; do
+          for c in envbridge-it-vault envbridge-it-openbao envbridge-it-infisical envbridge-it-localstack envbridge-it-vaultwarden envbridge-it-vaultwarden-tls; do
             echo "::group::$c"; docker logs --tail 200 "$c" 2>&1 || true; echo "::endgroup::"
           done
 

@@ -1496,6 +1496,70 @@ password history (at most 5 entries, as the clients keep). New URIs get a `uriCh
 (personal) or `POST /api/ciphers/create` with `collectionIds` (organization). A server "out of date" refusal becomes
 CONFIGURATION "changed in Bitwarden since it was read; refresh and try again". The in-memory vault is dropped after each write.
 
+### Bitwarden CLI backend (`BitwardenCli`, methods `cli-password`, `cli-api-key`, `cli-sso`)
+
+For people who prefer Bitwarden's own client. The same `BitwardenBackend` interface, so the mapping, references and writes are
+those above; only where the decrypted vault comes from differs. Verified with `@bitwarden/cli` 2026.11.1 against Vaultwarden.
+
+- **Isolation**: each connection runs `bw` with `BITWARDENCLI_APPDATA_DIR` = `<IDE system dir>/envbridge-bitwarden/<connection>`
+  and runs `bw logout` + `bw config server <base URL>` there before signing in. The user's own `bw` login (in its default data
+  directory) and server setting are never touched. Reusing the user's login was considered and not offered: `bw` keeps one
+  session per data directory, so EnvBridge unlocking there would invalidate the `BW_SESSION` their shell holds, and pointing it
+  at the connection's server would change their configuration.
+- **Sign-in**: three methods mirroring the native ones, each with only its own fields (and the optional path to `bw`).
+  *Email + password* → `bw login <email> --passwordenv <VAR> --raw`; "Code is required." → the user picks authenticator or
+  email (bw doesn't list the account's methods), email first runs `--method 1` without a code so the server sends one, then
+  `--method <m> --code <c>`. *API key* → `bw login --apikey` with `BW_CLIENTID` / `BW_CLIENTSECRET` in its environment, then
+  `bw unlock --passwordenv <VAR> --raw` (three tries). *SSO* → `bw login --sso [identifier]` (bw opens the browser and runs its
+  own callback; 5-minute timeout), then unlock. The session is checked with `bw status` (`unlocked`) and stored as a `TokenSet`
+  whose access token is the session key.
+- **KDF consent**: `bw` raises PBKDF2 below 600,000 iterations to 600,000 when it logs in (password) or unlocks (API key, SSO):
+  it re-derives the master key, re-wraps the user key and posts `/api/accounts/kdf`, which logs out every device. That is a
+  permanent account change the native client never makes, so before `bw` gets the master password EnvBridge reads the KDF with
+  prelogin (the configured email; for API key and SSO the `userEmail` of `bw status` after the login) and, when it is weak or
+  can't be read, asks once with `SignInInteraction.confirm` (OK / Cancel; false by default, so headless flows never consent).
+  The dialog says the hashing is permanently raised to 600,000 rounds, that the password and vault stay the same, that other
+  devices are logged out and sign in again with the same password, and that the built-in methods avoid it. Cancel → CANCELLED
+  (after an API key or SSO login, `bw logout` first). Agreed: the upgrade ends `bw`'s own session too (`--raw` prints
+  `undefined`, status `unauthenticated`), so EnvBridge logs out and runs the method once more, asking for the master password
+  again with a note why (and a new two-step code, or SSO, if the account needs one); prelogin then reports 600,000.
+- **Speed**: every `bw` call starts Node (about a second); there is no change marker cheaper than `bw sync`, so a fresh read
+  after the 10 s reuse window syncs again. Documented in the method descriptions and the README; caching is the same as native.
+- **Master password**: `bw` takes it as a positional argument (visible to every local user in `ps` / `/proc/<pid>/cmdline`),
+  `--passwordfile` (on disk), `--passwordenv <VAR>`, or an interactive prompt (needs a TTY; off under `BW_NOINTERACTION`); it has
+  no stdin option. `--passwordenv` with a random variable name set only in that child's environment is the safest:
+  `/proc/<pid>/environ` is readable only by the user and root, nothing reaches disk. The JVM hands a child its environment as
+  Strings, so that copy can't be wiped; the `CharArray` from the dialog is.
+- **Every call**: inherited `BW_*` and `BITWARDENCLI_APPDATA_DIR` removed; `BW_NOINTERACTION=true`; `BW_SESSION` only in the
+  environment, never `--session`; stdin closed unless an item is written; stdout and stderr drained on threads; timeout,
+  cancellation; positional arguments starting with `-` refused. stderr is filtered (stack traces and `bw`'s ServerConfig notes
+  dropped), shortened and classified; "Vault is locked." / "You are not logged in." also remove the stored session.
+- **Reads**: `bw sync`, then `bw list items|folders|collections|organizations` in parallel (each `bw` start costs about a
+  second). `revision()` is null (bw has nothing cheaper than a sync), so a fresh read after the 10 s reuse window syncs again.
+  "No Folder" (empty ID) and trashed items are skipped.
+- **Writes**: `bw sync`, `bw get item <id>`, change the plain JSON (`CliItemEdit`), then `bw edit item <id>` with the JSON
+  base64-encoded (what `bw encode` does) on stdin; new items with `bw create item`. `bw` encrypts (new items get an item key),
+  computes URI checksums, sends the revision date it synced (a stale copy is refused: "out of date" → CONFIGURATION), and keeps the
+  password history itself, also for replaced or removed hidden fields (`name: value`, as the Bitwarden apps do), so the CLI edit
+  adds no history entries.
+- **Found**: the connection's path, else `bw` / `bw.exe` / `bw.cmd` on PATH and in npm's, Homebrew's, snap's, Chocolatey's,
+  Scoop's and winget's locations; missing → CONFIGURATION with an install hint.
+- **Observed**: `bw` 2026.11.1 refuses plain `http://` servers, even on loopback ("Insecure URL not allowed"), and raises an
+  account's PBKDF2 iterations below 600,000 when it signs in (`POST /api/accounts/kdf`), which invalidates the session it just
+  made (`--raw` then prints `undefined`; a second login works). The integration tests therefore run `bw` against a second
+  Vaultwarden over HTTPS with a throwaway certificate (`NODE_EXTRA_CA_CERTS`, and the IDE's `CertificateManager` for prelogin)
+  and register accounts at 600,000 iterations, except the consent test's (100,000).
+- **Tests**: `FakeBw` (a POSIX shell script logging argv and which variables each call got) for `BitwardenCliPlatformTest`:
+  nothing secret on any command line, the password only in the one process's environment under a random name, the data
+  directory per connection, no other `BW_*` variable, 2FA (authenticator and email), API key, SSO, three password tries, the
+  KDF consent (asked before the login or unlock, Cancel stops and logs out, agreed → signed in again, unreadable settings asked
+  about), reads,
+  writes on stdin (no history added), conflicts, a stale session, sign-out deleting the directory, a missing `bw`, error
+  classification. `BitwardenCliIntegrationTest` with the real `bw`: password sign-in, reads and writes checked in the server's
+  stored ciphers, the API key, authenticator 2FA, a wrong password, a 100,000-round account (Cancel leaves it unchanged; agreed →
+  raised to 600,000 and signed in); skipped without `bw`.
+- **Not verified**: `bw login --sso` (needs an identity provider), the email two-step code (needs SMTP), the official cloud.
+
 ### Dashboard
 
 `<web vault>/#/vault?itemId=<id>` for an item and its values. The web vault is `vault.bitwarden.com` / `vault.bitwarden.eu`
@@ -1538,6 +1602,8 @@ has to keep varlock's meaning. `appDataDir` / `sessionToken` / `masterPassword` 
 - Not supported: WebAuthn / FIDO2, YubiKey OTP and Duo two-step login; trusted-device and Key Connector accounts; Bitwarden
   Send; card and identity built-ins (their custom fields work); attachments; creating folders or collections.
 - Vaultwarden accepts a revision date up to one second older than the cipher's, so two saves within one second can both pass.
+- The native client adds a replaced password to the password history; unlike the Bitwarden apps (and `bw`), it doesn't record
+  replaced or removed hidden custom fields there.
 - The whole vault is synced and held decrypted in memory while it is used, as the Bitwarden clients do.
 
 ## Fourth provider: Doppler
