@@ -26,8 +26,13 @@ object EnvResolution {
         val scopes: List<ScopeImport>,
         /** Variable name -> why its reference could not be parsed. */
         val errors: Map<String, String>,
+        /**
+         * Variable name -> why it is left out: its reference names a provider whose values can't be read (a write-only service,
+         * see [cz.xprees.secrets.core.provider.SecretProvider.readsValues]). Not passed on, not an error: a warning of the result.
+         */
+        val skipped: Map<String, String> = emptyMap(),
     ) {
-        val hasSecrets: Boolean get() = references.isNotEmpty() || scopes.isNotEmpty() || errors.isNotEmpty()
+        val hasSecrets: Boolean get() = references.isNotEmpty() || scopes.isNotEmpty() || errors.isNotEmpty() || skipped.isNotEmpty()
 
         /** Every reference of the plan (scope imports and single secrets). */
         val allReferences: List<SecretReference> get() = scopes.map { it.reference } + references.values
@@ -127,13 +132,23 @@ object EnvResolution {
                 partialSecretValues.filter { it.isNotEmpty() }
     }
 
-    /** Splits [envs] into plain values, references and scope imports for the given reference [schemes]. */
-    fun plan(envs: Map<String, String>, schemes: Collection<String>): Plan {
+    /**
+     * Splits [envs] into plain values, references and scope imports for the given reference [schemes]. References with a scheme
+     * of [writeOnly] (scheme -> why its values can't be read) are [Plan.skipped], even when malformed: nothing could be read
+     * from them anyway, and their text must not reach the process.
+     */
+    fun plan(envs: Map<String, String>, schemes: Collection<String>, writeOnly: Map<String, String> = emptyMap()): Plan {
         val explicit = LinkedHashMap<String, String>()
         val references = LinkedHashMap<String, SecretReference>()
         val scopes = mutableListOf<ScopeImport>()
         val errors = LinkedHashMap<String, String>()
+        val skipped = LinkedHashMap<String, String>()
         for ((name, value) in envs) {
+            val unreadable = writeOnly.entries.firstOrNull { SecretReference.looksLikeReference(value, it.key) }
+            if (unreadable != null) {
+                skipped[name] = unreadable.value
+                continue
+            }
             val reference = try {
                 SecretReference.parse(value, schemes)
             } catch (e: IllegalArgumentException) {
@@ -146,7 +161,7 @@ object EnvResolution {
                 else -> references[name] = reference
             }
         }
-        return Plan(explicit, references, scopes, errors)
+        return Plan(explicit, references, scopes, errors, skipped)
     }
 
     /**
@@ -185,7 +200,7 @@ object EnvResolution {
 
         val environment = LinkedHashMap<String, String>()
         val sources = LinkedHashMap<String, Source>()
-        val warnings = mutableListOf<String>()
+        val warnings = plan.skipped.map { (name, reason) -> "$name: $reason; left out" }.toMutableList()
 
         for (import in plan.scopes) {
             val scope = import.reference.scope(variableDefaults?.invoke(import.variable, import.reference) ?: defaults(import.reference))

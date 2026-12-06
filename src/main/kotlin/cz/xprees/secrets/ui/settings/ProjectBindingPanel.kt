@@ -169,7 +169,8 @@ internal class ProjectBindingPanel(private val project: Project) {
             val state = settings.state
             connectionCombo.removeAllItems()
             connectionCombo.addItem(null)
-            app.connections.forEach(connectionCombo::addItem)
+            // Write-only providers (Cloudflare) can't be bound: nothing could be read from them
+            bindableConnections().forEach(connectionCombo::addItem)
             connectionCombo.selectedItem = app.connection(state.connectionId)
             setProjects(projects, keep = state.projectId)
             fillEnvironments(keep = state.environment)
@@ -270,7 +271,10 @@ internal class ProjectBindingPanel(private val project: Project) {
 
     // ---- Loading -------------------------------------------------------------------------------------------------
 
-    private fun connectionToUse(): SecretConnection? = selectedConnection() ?: app.connections.firstOrNull()
+    private fun connectionToUse(): SecretConnection? = selectedConnection() ?: bindableConnections().firstOrNull()
+
+    private fun bindableConnections(): List<SecretConnection> =
+        app.connections.filter { cz.xprees.secrets.core.provider.SecretProvider.byId(it.providerId)?.readsValues != false }
 
     private fun loadProjects(force: Boolean) {
         val connection = connectionToUse() ?: run {

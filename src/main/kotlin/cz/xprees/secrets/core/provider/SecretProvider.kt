@@ -104,6 +104,15 @@ interface SecretProvider {
     val supportsWrites: Boolean get() = true
 
     /**
+     * Whether secret values can be read back from this provider. False for write-only services (Cloudflare Secrets Store and
+     * Workers secrets: their API never returns a value): listings then carry names and metadata only ([SecretEntry.valueHidden]),
+     * launches, terminals, `.env` files and varlock leave this provider's references out with a warning instead of failing
+     * ([cz.xprees.secrets.core.resolve.EnvResolution.Plan.skipped]), a project can't be bound to such a connection, moves and
+     * copies out of it are refused, and *Edit Secret…* sets a new value without showing the current one.
+     */
+    val readsValues: Boolean get() = true
+
+    /**
      * Where [SecretsClient.createSecret] with [scope] and [key] puts the secret, as (folder path, key): by default the scope's
      * folder and [key]. A provider whose root-level secrets are stored elsewhere (1Password: a new item) says where.
      */

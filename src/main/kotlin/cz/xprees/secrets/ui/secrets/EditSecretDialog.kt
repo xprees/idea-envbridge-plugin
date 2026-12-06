@@ -93,6 +93,9 @@ class EditSecretDialog(
             cell(showValue)
         }
         row(SecretsBundle.message("new.secret.comment")) { cell(commentField).align(AlignX.FILL) }
+        if (SecretProvider.byId(connection.providerId)?.readsValues == false) {
+            row { comment(SecretsBundle.message("edit.secret.write.only", SecretProvider.byId(connection.providerId)!!.displayName), maxLineLength = 70) }
+        }
         if (connection.providerId == cz.xprees.secrets.aws.AwsSecretsManagerProvider.ID) {
             row { comment(SecretsBundle.message("edit.secret.comment.aws", scope.environment), maxLineLength = 70) }
         }

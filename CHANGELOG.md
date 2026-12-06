@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Cloudflare (write-only).** A new provider for **Secrets Store** and **Workers secrets**: the tool window lists your
+  accounts, their stores and Workers, and each secret's name, scopes, comment and dates (Cloudflare never returns values, so none
+  are shown). Create secrets, set a new value (*Edit Secret…*: an empty value keeps the current one), change a store secret's
+  comment and scopes, rename (store secrets keep their value) and delete; changing a Worker's secret deploys a new version of it.
+  Signs in with an API token (Secrets Store and Workers Scripts, Read / Edit), kept only in the IDE's password storage.
+  `cloudflare://store/<store>/<NAME>` and `cloudflare://worker/<script>/<NAME>` name secrets but are never resolved: launches,
+  terminals and `.env` files leave them out with a warning, a project can't be bound to Cloudflare, and moving or copying out of
+  Cloudflare is refused. *Read-only* and the production guard apply
 - **Bitwarden and Vaultwarden.** A new secret manager: `bw://Work/Database/password` reads a value of a vault item, from a
   folder or collection (nested ones as more segments; names or IDs), an item and a field: `username`, `password`, `totp` (the
   current code, computed from the stored key; `otpauth://` keys too), `uri`, `notes` or a custom field (text, hidden, boolean).

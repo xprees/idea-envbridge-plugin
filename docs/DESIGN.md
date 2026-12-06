@@ -54,6 +54,8 @@ cz.xprees.secrets
                AwsAuth (access keys, environment), AwsProfiles (~/.aws files), AwsCli (export-credentials),
                AwsGrammar and AwsSecretNames (aws-sm://), AwsNameLayout (name <-> project/environment per connection),
                AwsMemory (listing and values in memory), AwsSso (IAM Identity Center sign-in)
+  cloudflare/  CloudflareProvider, CloudflareClient, CloudflareApi / CloudflareHttp (REST v4), CloudflareGrammar (cloudflare://),
+               CloudflareCredentials (API token; later `wrangler auth token`). Write-only: lists names, never reads values
   run/         launch-time injection: SecretsProgramRunner (clone-and-delegate), EnvPatcher extension point, per-tech patchers
   ui/          tool window, settings pages, login dialogs, notifications
   editor/      (M3) completion, inlays, hover, inspections, console masking, status bar
@@ -284,6 +286,7 @@ result is kept with the node until the folder is read again) or when the Edit di
 | Vault / OpenBao KV v1 | — | — (KV v1 has no metadata) | — | — |
 | AWS Secrets Manager | description, tags, rotation per environment (unchanged) | — | description as the comment (unchanged) | `RotateSecret` (unchanged) |
 | Doppler | — (no tags, no public rotation API) | — | — | — |
+| Cloudflare | store secrets: scopes as tags, status and dates as the description; Workers: `#secret_key` | — | store secrets: scopes picked from Cloudflare's list | — |
 
 ### Infisical
 
@@ -2356,6 +2359,170 @@ sign-in). The path follows the web app's routes; it wasn't checked against a liv
 - Secrets in several projects (the API allows a list) are shown in the first; a move sets one project.
 - Creating or deleting projects, and machine-account management, aren't supported.
 
+## Eighth provider: Cloudflare (Secrets Store and Workers secrets)
+
+Cloudflare keeps secrets in two places: the account's **Secrets Store** (account-level secrets, bound into Workers, AI Gateway
+and other services by `secrets_store_secrets` bindings) and **Workers secrets** (`secret_text` bindings of one Worker script,
+what `wrangler secret put` writes). Unlike every other provider, Cloudflare is **write-only**: its API says which secrets exist
+(Secrets Store: name, ID, scopes, comment, status, created and modified; Workers: name and type) and accepts new values, but
+**never returns a value**. Values only reach a Worker at runtime, through its bindings (`await env.MY_SECRET.get()` for a store
+secret, `env.MY_SECRET` for a Workers secret). So EnvBridge treats Cloudflare as a place secrets are **pushed to and listed
+from**, never read from.
+
+### The plan (five PRs; later ones follow this section)
+
+1. **Provider and tool window** (this PR, done): an API-token connection; accounts, stores, Workers and secret names in the
+   tool window; New / Edit (set a value) / Delete, scopes and comments of store secrets; resolution skips Cloudflare.
+2. **Sync to Cloudflare…**: push secrets from any provider (or a `.env` file) into a Secrets Store or a Worker's secrets, with a
+   diff dialog first (names only, since Cloudflare's side has no values: *new*, *exists (will be replaced)*, *only in Cloudflare
+   (keep / delete)*). Values are read fresh from the source and go only into request bodies (store: one `POST` with the list,
+   `PATCH` per existing secret; Workers: one `PATCH …/secrets-bulk`, so the Worker gets one new version, not one per secret).
+   This is also where moving and copying *into* Cloudflare from another provider lands: the tree's move machinery only moves
+   within one connection, and a cross-provider copy needs this dialog anyway.
+3. **Wrangler editor support**: in `wrangler.toml` / `wrangler.json(c)`, completion of `secret_name` (and `store_id`) in
+   `secrets_store_secrets` bindings and of names in the `secrets` property from the bound account's listings; an inspection for a
+   binding whose secret doesn't exist in the store (or a declared Worker secret that isn't set), with quick-fixes *Create Secret…*
+   (the New Secret dialog prefilled) and *Sync from…* (PR 2's dialog). Needs a Cloudflare connection chosen per project (not the
+   value binding, which stays off for Cloudflare), probably from `account_id` in the Wrangler file.
+4. **Local dev bridge**: fill Miniflare's local Secrets Store (`wrangler secrets-store secret create … ` without `--remote`, or
+   the local state directory `.wrangler/state`) and `.dev.vars` from other providers, so `wrangler dev` gets real values without
+   committing them. Values written locally are unencrypted (Cloudflare's own warning), so this is an explicit action with a
+   confirmation and `.dev.vars` / `.wrangler/` checked against `.gitignore`.
+5. **`wrangler login` method**: a second auth method that gets a token from `wrangler auth token` (the Wrangler CLI's OAuth
+   session; argv names no secret, stdout parsed in memory, never logged), implementing `CloudflareCredentials` so the client
+   doesn't change. Wrangler's token expires; it is asked for per operation, not stored.
+
+### Model mapping
+
+| EnvBridge | Cloudflare |
+|---|---|
+| Connection | An API token (and optionally one account ID) against `https://api.cloudflare.com/client/v4` |
+| Project | An account (ID = account ID, name = account name) |
+| Environment | A Secrets Store, slug `store:<store ID>` (*Secrets Store &lt;name&gt;*), or a Worker script, slug `worker:<script>` (*Worker &lt;script&gt;*) |
+| Folder | None |
+| Secret | A store secret or a Worker's secret binding: the name is the key, **the value is always hidden and empty** (`valueHidden`); a store secret's comment is the comment, its scopes are tags (`#workers`, none: inherits the store's), status and dates go into the description; a Worker's `secret_key` binding is tagged `#secret_key` |
+
+`switchesEnvironments = false` (stores and Workers are account structure). `SecretProvider.readsValues = false`, a new SPI flag
+(default true) with these effects, all generic so a later write-only provider gets them too:
+
+- **Resolution skips it.** `LaunchSecretResolver.plan` passes the write-only schemes to `EnvResolution.plan`, which puts any
+  variable whose value starts with such a scheme (even a malformed one) into `Plan.skipped` instead of `references`. Skipped
+  variables are **not passed on** (not even as the literal reference text), nothing is fetched, and the result gets one warning
+  per variable: "`NAME`: values can't be read from Cloudflare (it only stores them); left out". Run configurations, `.env` files,
+  terminals, the run configuration preview and data sources all go through this one plan, so all skip the same way. varlock has
+  no Cloudflare function, so nothing reaches it.
+- **No binding.** The *This Project* connection list leaves write-only connections out, and `SecretBindingService.boundProvider`
+  never returns one (even from stale settings), so the keys index, completion, terminals' default scope import, *Extract Value to
+  Secret Manager…* and *Move File to Secret Manager…* never target Cloudflare (those would replace local values with references
+  that can't be read back).
+- **No moves or copies out.** The tool window disables Cut / Copy on write-only secrets; `CloudflareClient.moveSecrets` /
+  `copySecrets` refuse with CONFIGURATION anyway (there is no value to move). Moves *into* Cloudflare are PR 2.
+- **Edit sets a value.** *Edit Secret…* is enabled for hidden values of a write-only provider; the dialog says the value is never
+  shown and that an empty field keeps it (store secrets: the comment and scopes change alone; Workers secrets: a value is
+  required, they have no comment).
+
+### References: `cloudflare://`
+
+```
+cloudflare://store/<store>/<NAME>      a Secrets Store secret (the store by ID or name)
+cloudflare://worker/<script>/<NAME>    a Worker's secret
+cloudflare://store/<store>/*           every secret of a store (also skipped)
+...?account=<account ID>&connection=<name>
+```
+
+They exist for *Copy Reference* and PR 3, and **never resolve to a value**. One scheme for both kinds because a provider has one
+scheme (`cfss://` / `cfw://` were considered; two schemes would mean two providers and two connections with one token).
+`boundReference` is null (nothing is bound) and the grammar offers no completion inside references (PR 3 completes names where
+Wrangler uses them).
+
+### API (v4, `Authorization: Bearer <token>`)
+
+Every answer is the envelope `{success, errors: [{code, message}], messages, result, result_info}`; a non-2xx status *or*
+`success: false` is a failure. Checked against the official TypeScript SDK `cloudflare` 7.5.0 (npm), which is generated from
+Cloudflare's OpenAPI spec, and against the Secrets Store docs pages (developers.cloudflare.com/secrets-store/manage-secrets/how-to/,
+…/access-control/, …/integrations/workers/); the API reference pages under developers.cloudflare.com/api/ couldn't be fetched
+from the build environment.
+
+| Purpose | Call |
+|---|---|
+| Check a user-owned token | `GET /user/tokens/verify` → `result {id, status: active|disabled|expired, expires_on}` |
+| Check an account-owned token | `GET /accounts/{account_id}/tokens/verify` (tried when the user check fails and an account ID is set) |
+| Accounts | `GET /accounts?page&per_page` → `result[] {id, name}` |
+| Stores | `GET /accounts/{a}/secrets_store/stores?page&per_page` → `result[] {id, name, created, modified}` |
+| Store secrets | `GET /accounts/{a}/secrets_store/stores/{s}/secrets?page&per_page` → `result[] {id, name, comment, scopes (null: the store's), status, store_id, created, modified}` |
+| Create | `POST …/stores/{s}/secrets` with a **list** `[{name, value, comment?, scopes?}]` (omitting `scopes` inherits the store's) |
+| Change | `PATCH …/secrets/{id}` `{value?, comment?, scopes? (null: inherit again)}` |
+| Rename (no such call) | `POST …/secrets/{id}/duplicate` `{name, comment, scopes}` keeps the value, then `DELETE` the old one |
+| Delete | `DELETE …/secrets/{id}` |
+| Worker scripts | `GET /accounts/{a}/workers/scripts` → `result[] {id (= the script name), modified_on}` (not paginated) |
+| Worker secrets | `GET /accounts/{a}/workers/scripts/{name}/secrets` → `result[] {name, type: secret_text|secret_key}` |
+| Put a Worker secret | `PUT …/scripts/{name}/secrets` `{name, text, type: "secret_text"}` (deploys a new version of the Worker) |
+| Delete a Worker secret | `DELETE …/scripts/{name}/secrets/{secret}` (`?url_encoded=true` when the name had to be percent-encoded) |
+| Bulk (PR 2) | `PATCH …/scripts/{name}/secrets-bulk` `{secrets: {NAME: {type, name, text} | null}}`, up to 100 operations |
+
+**Pagination**: `page` / `per_page` (50); pages are read until one is empty or shorter than `result_info.per_page`, or
+`result_info.total_pages` is reached, at most 40 pages. **Errors**: 401 → AUTH_REQUIRED, 403 → FORBIDDEN (with the permissions
+needed), 404 → NOT_FOUND, 429 → SERVER (with `Retry-After`), other 3xx/4xx → CONFIGURATION, 5xx and `success: false` → SERVER. Only
+`errors[].message (code)` is shown, capped at 300 characters, with every value sent in that request masked out (in case an error
+ever echoes it); no body is logged. `CloudflareHttp` is the JDK HttpClient set up like `DopplerHttp` (IDE proxy and certificates,
+no redirects, HTTP/1.1, 10 s / 30 s).
+
+### Sign-in
+
+One method, `api-token`: the token is the connection's secret option (`CredentialVault` slot `option.apiToken`, PasswordSafe),
+entered in the connection dialog's password field, never in settings XML, URLs, argv or logs. *Account ID* is optional (only that
+account; required for an account-owned token, which is verified under it). Sign In verifies the token (status must be `active`)
+and that it sees at least one account; the account text is "API token `<id prefix>`… (*account* or N accounts)". Sign Out forgets
+the token (it isn't revoked: it is the user's). Permissions, shown in the method's description and the error of every 403:
+**Account › Secrets Store Read** and **Account › Workers Scripts Read** to list, **Edit** on each to write. A token missing one of
+them still lists the other (the listing note says what couldn't be read). `CloudflareCredentials` is the seam for PR 5.
+
+### Writes
+
+All through `SecretsService`, so *Read-only* refuses them before any request and the prod guard asks in the dialogs. The prod
+guard matches `kind:name` environments by their name too (`worker:prod-api` matches `prod*`), since Cloudflare environments
+aren't named after stages. **Changing a Worker's secret deploys a new version of that Worker**, which the method's description
+says.
+
+- Names: not empty, no whitespace (Cloudflare's rule for store secrets). Values: not empty, at most 64 KiB.
+- **New Secret…**: refused for an existing name ("edit it instead"); store secrets with comment and scopes in one request
+  (`createSecret(…, metadata)`); Workers secrets refuse a comment.
+- **Edit Secret…**: an empty value keeps a store secret's value (comment-only `PATCH`; nothing at all to change is refused);
+  Workers need the new value; `secret_key` bindings are refused (Wrangler manages them). Rename: store = duplicate + delete,
+  Workers = put under the new name + delete; a failed delete after the copy says both exist.
+- **Scopes** (store secrets): `metadataEditor` offers Cloudflare's scopes (`workers`, `ai_gateway`, `dex`, `access`, `containers`,
+  `websearch`) as tag choices; none selected sends `scopes: null` (inherit the store's) rather than `[]`, which would make the
+  secret unusable.
+- **Delete…**: by ID (store) or name (Workers). Moves and copies: refused (above).
+
+### Dashboard
+
+`https://dash.cloudflare.com/<account>/secrets-store` for a store, `…/<account>/workers/services/view/<script>/production/settings`
+for a Worker (paths from the dashboard's routes, not verified against a live account).
+
+### Tests
+
+- `CloudflareTest` (plain JUnit, `MockCloudflare`): token verification with the token only in the header, pagination over several
+  pages, listings without values, envelope errors (404, `success: false`, 403 with the permissions hint), a value echoed in an
+  error masked, values only in bodies, store writes (create with scopes, patch, inherit, duplicate, delete), the grammar, and
+  `EnvResolution` skipping write-only references (malformed ones too) with warnings.
+- `CloudflarePlatformTest`: registration and auth options, sign-in (user and account tokens, expired, missing), listings through
+  `SecretsService` (stores by ID and name, Workers, metadata), a token without Secrets Store access, store writes (create with
+  scopes, comment-only edit, value, scopes back to inherited, rename, delete), Workers writes (put, rename, empty value and comment
+  refused, `secret_key` refused), *Read-only* with no request sent, move / copy refused, launches leaving references out without
+  any request, never the bound provider, the prod guard, dashboard links.
+- `CloudflareIntegrationTest` (opt-in, `OptionalAccountTests`): with `ENVBRIDGE_IT_CF_API_TOKEN` and `ENVBRIDGE_IT_CF_ACCOUNT_ID`
+  (optionally `ENVBRIDGE_IT_CF_WORKER`, a throwaway Worker) it signs in, lists, creates, changes and deletes a store secret (and a
+  Worker secret) on a real account; it skips otherwise.
+
+### Known limits and unverified assumptions
+
+- Tested against the SDK's types and a mock, not a live account (the opt-in test exists for that).
+- Whether `GET /accounts` lists the account of an account-owned token (if refused, the *Account ID* option is used as is).
+- Secrets Store is in beta (one store per account, 100 secrets); the client doesn't assume either limit.
+- Workers for Platforms (dispatch namespaces) and Pages secrets aren't covered.
+- The tool window hides Cloudflare like any other connection while *Only use the bound project* is on (use *Show All*).
+
 ## Threat model (summary)
 
 | Threat | Mitigation |
@@ -2375,6 +2542,7 @@ sign-in). The path follows the web app's routes; it wasn't checked against a liv
 | AWS credentials leaking through signing or the CLI | The secret access key only computes the SigV4 signature and is never sent; `aws configure export-credentials` gets only the profile name on argv, its stdout (credentials) is parsed in memory and never logged; profile credentials are read at use time, never copied to settings or PasswordSafe. |
 | A concurrent change to an AWS secret silently overwritten by a read-modify-write | Writes go to a version that isn't current yet and become current only through `UpdateSecretVersionStage` with `RemoveFromVersionId` = the version read; AWS refuses the move if anything else became current meanwhile. |
 | IAM Identity Center tokens leaking | Access and refresh tokens and the client secret live in PasswordSafe only, go only to AWS's OIDC and portal endpoints of the configured region (request bodies, the `x-amz-sso_bearer_token` header), never into URLs, logs or messages; role credentials stay in memory; sign-out logs out on the portal. The device code is phishing-resistant as for Doppler: the IDE shows the code it asked for, only an `https` verification address is opened. |
+| Cloudflare API token or values exposed | The token lives in PasswordSafe only and goes only in the `Authorization` header to the connection's API address; values go only into request bodies (Cloudflare never returns them); error texts carry only Cloudflare's `errors[].message` with the written value masked out. A write-only reference is never passed to a process, not even as its text. |
 | Phishing of a device-code style sign-in (Doppler) | The IDE shows the code it asked for and tells the user to approve only if the browser shows the same one; the polling code never leaves the IDE except to Doppler, in a request body; only an `https` sign-in address is opened. |
 | Secret values copied into a committed `.env.example` | *Update .env.example* and the template fix write `KEY=` only, *Create .env from Template…* writes references (binding comments); no template feature reads a secret's value. Templates get no plaintext-secret warnings or binding intentions, so nothing suggests putting a reference or value there. |
 | Untrusted repository ships run configurations with references | Running a configuration hands the referenced secrets to its code, as running it with any environment would. References are visible in the run configuration, and the IDE's Trusted Projects mode keeps untrusted projects from running anything. |

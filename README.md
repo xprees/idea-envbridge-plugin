@@ -2,12 +2,12 @@
 
 Secrets from your secret manager in the IDE's environment variables, without `.env` files. Works with **Infisical**,
 **HashiCorp Vault**, **OpenBao**, **1Password**, **Bitwarden** (and **Vaultwarden**), **Bitwarden Secrets Manager**, **Doppler** and
-**AWS Secrets Manager**.
+**AWS Secrets Manager**, and lists and writes **Cloudflare** Secrets Store and Workers secrets (write-only).
 
 <!-- Plugin description -->
 <p><b>Unofficial integration</b>, not affiliated with, endorsed by or sponsored by Infisical Inc., HashiCorp (an IBM company),
-the OpenBao project, AgileBits Inc. (1Password), Bitwarden Inc., the Vaultwarden project, Doppler Inc. or Amazon Web Services, Inc.
-"Infisical", "HashiCorp Vault", "OpenBao", "1Password", "Bitwarden", "Bitwarden Secrets Manager", "Doppler", "AWS" and "AWS Secrets Manager" are trademarks of their owners and are used only to say which
+the OpenBao project, AgileBits Inc. (1Password), Bitwarden Inc., the Vaultwarden project, Doppler Inc., Amazon Web Services, Inc. or Cloudflare, Inc.
+"Infisical", "HashiCorp Vault", "OpenBao", "1Password", "Bitwarden", "Bitwarden Secrets Manager", "Doppler", "AWS", "AWS Secrets Manager" and "Cloudflare" are trademarks of their owners and are used only to say which
 services this plugin works with.</p>
 
 <p>Use your <b>Infisical</b> secrets in IntelliJ IDEA, WebStorm, PyCharm, GoLand, Rider and the other JetBrains IDEs, so you can run
@@ -87,12 +87,16 @@ handed to the process in memory. Nothing is written to disk.</p>
       Create, edit, rename, move and delete keys with check-and-set writes; descriptions, tags and rotation shown, <i>Rotate
       Now</i>; secrets read in batches to keep billed requests down; AWS secrets themselves are never deleted. No AWS SDK: requests
       are signed by the plugin</li>
+  <li><b>Cloudflare</b> (write-only): the tool window lists your accounts' <b>Secrets Store</b> secrets (names, scopes, comments)
+      and <b>Workers secrets</b>, and creates, edits (sets a new value), rescopes and deletes them with an API token kept in the
+      IDE's password storage. Cloudflare never returns values, so <code>cloudflare://</code> references are left out of launches
+      with a warning</li>
   <li>Reads the Infisical CLI's <code>.infisical.yaml</code> / <code>.infisical.json</code> (project, environment, Git branch
       mapping, folder), so the plugin and <code>infisical run</code> pick the same environment</li>
 </ul>
 
 <p>Settings: <i>Settings › Tools › EnvBridge</i>. The plugin only reads secrets, except when you change one yourself
-(<i>New Secret…</i>, <i>Edit Secret…</i>, <i>Move…</i>, <i>Delete…</i>, <i>Extract Value to Secret Manager…</i>, <i>Move File to Secret Manager…</i>; Infisical, Vault and OpenBao, 1Password, Bitwarden, Bitwarden Secrets Manager, Doppler, AWS Secrets Manager).
+(<i>New Secret…</i>, <i>Edit Secret…</i>, <i>Move…</i>, <i>Delete…</i>, <i>Extract Value to Secret Manager…</i>, <i>Move File to Secret Manager…</i>; Infisical, Vault and OpenBao, 1Password, Bitwarden, Bitwarden Secrets Manager, Doppler, AWS Secrets Manager, Cloudflare).
 <i>Read-only</i> in the settings turns all writing off.</p>
 <!-- Plugin description end -->
 
@@ -659,6 +663,35 @@ needs `RotateSecret` (and the rotation function's own permissions).
 
 "Open in dashboard" opens the secret in the AWS console of its region. Requests are signed with AWS Signature Version 4 by the
 plugin itself (no AWS SDK). Tested against LocalStack and a signature-checking mock, not a live AWS account.
+
+### Cloudflare
+
+Cloudflare is **write-only**: its API tells which secrets exist but never returns a value (values reach a Worker only through its
+bindings at runtime). EnvBridge therefore **lists and writes** Cloudflare secrets but never reads them. In the tool window an
+**account** is a project, and each **Secrets Store** (*Secrets Store &lt;name&gt;*) and each **Worker** (*Worker &lt;script&gt;*)
+is an environment of it.
+
+| Reference | Means |
+|---|---|
+| `cloudflare://store/<store>/DB_PASSWORD?account=<id>` | a Secrets Store secret (the store by ID or name) |
+| `cloudflare://worker/api/STRIPE_KEY?account=<id>` | a secret of Worker `api` |
+
+- References name a secret (*Copy Reference*) but **never resolve**: a run configuration, `.env` file or terminal variable holding
+  one is left out (not passed on, not even as text), with a warning "values can't be read from Cloudflare". A project can't be
+  bound to a Cloudflare connection, and secrets can't be moved or copied out of Cloudflare (there is no value to move).
+- **Writes** (off with *Read-only*; the production guard asks for `worker:prod*` and the like): *New Secret…*; *Edit Secret…*
+  sets a new value (the current one is never shown: an empty field keeps a store secret's value, so its comment and scopes can
+  change alone; a Worker secret needs the value); store secrets' **scopes** (*workers*, *ai_gateway*, …; none: the store's) and
+  comments; renames (a store secret is duplicated, keeping its value, then the old one deleted); *Delete…*. **Changing a Worker's
+  secret deploys a new version of the Worker**, as `wrangler secret put` does.
+
+| Method | Setup |
+|---|---|
+| **API token** | *My Profile › API Tokens › Create Token* (or the account's API tokens) with **Account › Secrets Store Read** and **Account › Workers Scripts Read** (**Edit** on each to write). Paste it into the connection's password field; optionally set the **Account ID** (required for an account-owned token). Kept only in the IDE's password storage; Sign In checks it with Cloudflare, Sign Out forgets it |
+
+The API address is `https://api.cloudflare.com/client/v4`. Planned next: *Sync to Cloudflare…* (push from any provider or `.env`
+with a diff), Wrangler editor support (secret names in `secrets_store_secrets`), filling `wrangler dev`'s local store and
+`.dev.vars`, and signing in through `wrangler login`. Tested against a mock of the API; an opt-in test runs against a real account.
 
 ## Security
 

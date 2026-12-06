@@ -12,6 +12,10 @@ object SecretsIcons {
     @JvmField
     val BITWARDEN: Icon = IconLoader.getIcon("/icons/bitwarden.svg", SecretsIcons::class.java)
 
+    /** Cloudflare connections: a plain cloud outline of the plugin's own (deliberately not Cloudflare's logo). */
+    @JvmField
+    val CLOUDFLARE: Icon = IconLoader.getIcon("/icons/cloudflare.svg", SecretsIcons::class.java)
+
     @JvmField
     val TOOL_WINDOW: Icon = IconLoader.getIcon("/icons/secretsToolWindow.svg", SecretsIcons::class.java)
 }
