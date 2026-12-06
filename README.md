@@ -482,7 +482,8 @@ settings first and asks before letting `bw` do that (Cancel stops the sign-in); 
 | Move | Copies the values into the destination item (the stored TOTP key, not its code), then removes them from the source item; without *Overwrite*, a value already in the destination stops the move before anything changes | Not a destination: choose an item |
 
 Each write reads the item, changes only what you changed (every other field, URI, password history entry and attachment stays
-as it is; a changed password goes into the item's password history) and saves it whole, encrypted (AES-256-CBC with
+as it is; a replaced password, and a hidden custom field that is replaced or removed as `name: old value`, go into the item's
+password history, which keeps the newest five entries, as the Bitwarden apps do) and saves it whole, encrypted (AES-256-CBC with
 HMAC-SHA256) with the item's own key or the vault's. If the item changed in Bitwarden since it was read, the save is refused
 ("refresh and try again").
 

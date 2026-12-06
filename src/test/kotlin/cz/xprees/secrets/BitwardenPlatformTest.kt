@@ -432,6 +432,40 @@ class BitwardenPlatformTest : BasePlatformTestCase() {
             .hasMessageContaining("doesn't delete Bitwarden items")
     }
 
+    private fun history(id: String): List<String> =
+        (0 until (mock.ciphers.getValue(id).get("passwordHistory")?.takeIf { it.isJsonArray }?.asJsonArray?.size() ?: 0))
+            .map { mock.plain(id, "passwordHistory[$it].password")!! }
+
+    fun `test hidden fields that are replaced or removed go to the password history as Bitwarden keeps it`() {
+        val connection = signedIn()
+        val service = SecretsService.getInstance()
+        val item = mock.addItem(
+            "History", folderId = work, password = "p0",
+            fields = listOf(MockBitwarden.Field("TOKEN", "t-1"), MockBitwarden.Field("EMPTY", null), MockBitwarden.Field("PLAIN", "text", 0), MockBitwarden.Field("GONE", "g-1")),
+        )
+        // A new value of a hidden field: "name: old value" first in the history
+        service.updateSecret(connection, scope("/Work/History"), "TOKEN", SecretValue("t-2"))
+        assertThat(history(item)).containsExactly("TOKEN: t-1")
+        // Text fields and hidden fields without a value have no history; the same value adds nothing
+        service.updateSecret(connection, scope("/Work/History"), "PLAIN", SecretValue("text-2"))
+        service.updateSecret(connection, scope("/Work/History"), "EMPTY", SecretValue("e"))
+        service.updateSecret(connection, scope("/Work/History"), "TOKEN", SecretValue("t-2"))
+        assertThat(history(item)).containsExactly("TOKEN: t-1")
+        // Removed and renamed hidden fields count as replaced
+        service.deleteSecrets(connection, scope("/Work/History"), listOf("GONE"))
+        service.updateSecret(connection, scope("/Work/History"), "EMPTY", SecretValue("e"), newKey = "RENAMED")
+        assertThat(history(item)).containsExactly("EMPTY: e", "GONE: g-1", "TOKEN: t-1")
+        // A password and a field in one save: the field before the password, as Bitwarden orders them; newest five kept
+        service.updateSecret(connection, scope("/Work/History"), "password", SecretValue("p1"))
+        val moving = service.client(connection).listSecrets(scope("/Work/History")).filter { it.key == "TOKEN" || it.key == "password" }
+        service.moveSecrets(connection, scope("/Work/History"), moving, scope("/Work/Database"), overwrite = true)
+        assertThat(history(item)).containsExactly("TOKEN: t-2", "p1", "p0", "EMPTY: e", "GONE: g-1")
+        // Everything stays type 2, encrypted with the item's key
+        val stored = mock.ciphers.getValue(item).getAsJsonArray("passwordHistory").map { it.asJsonObject }
+        assertThat(stored).allMatch { it.get("password").asString.startsWith("2.") && it.get("lastUsedDate").asString.isNotEmpty() }
+        assertThat(mock.ciphers.getValue(item).getAsJsonObject("login").get("passwordRevisionDate")).isNotNull()
+    }
+
     fun `test writes to item-key and organization items keep their key and collections`() {
         val connection = signedIn()
         SecretsService.getInstance().updateSecret(connection, scope("/Work/Prod/Keyed"), "SECRET", SecretValue("rotated"))

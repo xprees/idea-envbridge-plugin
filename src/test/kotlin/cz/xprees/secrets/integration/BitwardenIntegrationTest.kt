@@ -330,7 +330,9 @@ class BitwardenIntegrationTest : BasePlatformTestCase() {
         // Stored as Vaultwarden returns it: type 2 values, the password history, the organization item still in its collection
         val stored = api.json("GET", "/api/ciphers/${fixture.items.getValue("Database")}", token = fixture.account.token)
         assertThat(stored.getAsJsonObject("login").get("password").asString).startsWith("2.")
-        assertThat(BitwardenCrypto.decryptString(stored.getAsJsonArray("passwordHistory")[0].asJsonObject.get("password").asString, fixture.account.userKey)).isEqualTo("db-pass")
+        // The replaced password, then (as the Bitwarden apps do) the renamed hidden field as "name: value", newest first
+        assertThat(stored.getAsJsonArray("passwordHistory").map { BitwardenCrypto.decryptString(it.asJsonObject.get("password").asString, fixture.account.userKey) })
+            .containsExactly("API_KEY: k-123", "db-pass")
         val deploy = api.json("GET", "/api/ciphers/${fixture.items.getValue("Deploy")}", token = fixture.account.token)
         assertThat(deploy.get("organizationId").asString).isEqualTo(fixture.orgId)
         assertThat(deploy.getAsJsonArray("collectionIds").map { it.asString }).containsExactly(fixture.backend)

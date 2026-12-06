@@ -1491,8 +1491,13 @@ Each write is a read-modify-write of one cipher (`BwItemEdit`, `NativeItemEdit`)
 touched JSON members (keys matched ignoring case, since servers differ between PascalCase and camelCase), re-encrypt only the
 changed values with the cipher's item key or its owner's key, and `PUT` it back with the `lastKnownRevisionDate` that was read
 and `encryptedFor` = the user ID. Every other member (other fields, URIs with their match settings, the password history,
-favorite, reprompt, `key`) is sent as it was; response-only members are stripped. A changed password is pushed into the
-password history (at most 5 entries, as the clients keep). New URIs get a `uriChecksum`. New items go to `POST /api/ciphers`
+favorite, reprompt, `key`) is sent as it was; response-only members are stripped. Before the `PUT`, the password history is
+kept as Bitwarden's clients keep it (`CipherService.updateModelfromExistingCipher` and `adjustPasswordHistoryLength` in
+`bitwarden/clients`), by comparing the item as read with the edit's plain state: a replaced login password is put first, then
+each hidden field of the item as read that has a name and a value and that the edit removed, renamed or gave another value
+(matched by exact name, the first hidden field of that name), as `name: value`; the newest 5 entries are kept, each
+encrypted as type 2 with the item's key; `passwordRevisionDate` is set when the password changed. Text and boolean fields have
+no history. This is also what `bw edit` does, so both backends leave the same history. New URIs get a `uriChecksum`. New items go to `POST /api/ciphers`
 (personal) or `POST /api/ciphers/create` with `collectionIds` (organization). A server "out of date" refusal becomes
 CONFIGURATION "changed in Bitwarden since it was read; refresh and try again". The in-memory vault is dropped after each write.
 
