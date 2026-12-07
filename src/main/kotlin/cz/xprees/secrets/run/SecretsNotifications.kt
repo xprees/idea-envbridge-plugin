@@ -93,6 +93,10 @@ object SecretsNotifications {
         notification.notify(project)
     }
 
+    fun warning(project: Project?, title: String, content: String) {
+        group().createNotification(title, escape(content).replace("\n", "<br>"), NotificationType.WARNING).notify(project)
+    }
+
     fun error(project: Project?, title: String, content: String) {
         group().createNotification(title, escape(content).replace("\n", "<br>"), NotificationType.ERROR).notify(project)
     }

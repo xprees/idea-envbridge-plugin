@@ -286,6 +286,13 @@
 
 ### Fixed
 
+- **Security: plain database passwords are no longer saved to `.idea/dataSources.xml`.** The *EnvBridge secrets* data source
+  authentication said it accepted "a plain value" and saved only references, but it saved whatever was typed in the password
+  field, and the IDE writes that into the shared `.idea/dataSources.xml` that projects commit. The password must now be a
+  secret reference: a plain value is marked in the dialog and never saved (use the IDE's *User & Password* authentication to keep
+  one in its password storage). A plain password saved by an earlier version still connects, so nobody is locked out, but it is
+  never shown or written again, the dialog and each first connection warn about it, and the dialog can remove it. If one was
+  committed, rotate it
 - **Security: Vault secrets are read only from mounts the server confirms as KV.** A reference such as
   `vault://auth/token/lookup-self#id` made EnvBridge read Vault's token lookup as if it were a KV version 1 secret, so the Vault
   token itself came back as the "secret" value (and could reach a terminal or a launched process). References and the *KV mounts*

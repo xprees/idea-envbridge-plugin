@@ -3,7 +3,10 @@ package cz.xprees.secrets
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.database.dataSource.DatabaseAuthProvider
 import com.intellij.database.dataSource.DatabaseConnectionInterceptor.ProtoConnection
+import com.intellij.database.dataSource.DatabaseConnectionConfig
 import com.intellij.database.dataSource.DatabaseConnectionPoint
+import com.intellij.database.dataSource.LocalDataSource
+import com.intellij.database.dataSource.LocalDataSourceSerialization
 import com.intellij.execution.application.ApplicationConfiguration
 import com.intellij.execution.application.ApplicationConfigurationType
 import com.intellij.lang.annotation.HighlightSeverity
@@ -21,6 +24,8 @@ import cz.xprees.secrets.infisical.InfisicalAuthMethods
 import cz.xprees.secrets.infisical.InfisicalProvider
 import cz.xprees.secrets.run.XmlEnvPatcher
 import org.assertj.core.api.Assertions.assertThat
+import com.thoughtworks.xstream.io.xml.PrettyPrintWriter
+import java.io.StringWriter
 import java.lang.reflect.Proxy
 
 class M4PlatformTest : BasePlatformTestCase() {
@@ -138,6 +143,107 @@ class M4PlatformTest : BasePlatformTestCase() {
         // Without a project (Database settings opened outside one) the buttons are off
         val noProject = cz.xprees.secrets.database.InfisicalAuthWidget(null)
         assertThat(noProject.user.button.isEnabled).isFalse()
+    }
+
+    // ENV-05 (inverted PoC): a plain password typed into the data source auth must never reach the shared dataSources.xml
+    fun `test a plain database password is never saved to the shared dataSources config`() {
+        val passwordProp = InfisicalDatabaseAuthProvider.PROP_PASSWORD
+        fun saveWith(text: String): Map<String, String> {
+            val saved = LinkedHashMap<String, String>()
+            val config = proxy<DatabaseConnectionConfig> { method, args ->
+                if (method.name == "setAdditionalProperty") saved[args!![0] as String] = args[1] as String
+                null
+            }
+            val widget = cz.xprees.secrets.database.InfisicalAuthWidget(project)
+            widget.password.text = text
+            widget.save(config, false)
+            return saved
+        }
+
+        // (1) save() refuses a plain value (nothing recorded for the password) and records a reference
+        val plain = saveWith("hunter2-plain")
+        assertThat(plain).doesNotContainKey(passwordProp)
+        assertThat(plain.values).doesNotContain("hunter2-plain")
+        assertThat(saveWith("infisical://DB_PASSWORD")).containsEntry(passwordProp, "infisical://DB_PASSWORD")
+        // A value with a scheme no provider has is a plain value, and refused too
+        assertThat(saveWith("foo://not-a-provider")).doesNotContainKey(passwordProp)
+
+        // (2) What a real data source then serializes into its CONFIG (shared) part: the reference, never the plain value
+        // (setAdditionalProperty on the config proxy is a no-op here, so the recorded properties are applied to a LocalDataSource)
+        for ((saved, expected) in listOf(plain to null, saveWith("infisical://DB_PASSWORD") to "infisical://DB_PASSWORD")) {
+            val ds = LocalDataSource().apply { url = "jdbc:postgresql://localhost/app" }
+            saved.forEach { (key, value) -> ds.setAdditionalProperty(key, value) }
+            val out = StringWriter()
+            LocalDataSourceSerialization.serialize(project, ds, PrettyPrintWriter(out), LocalDataSourceSerialization.SaveMode.CONFIG)
+            assertThat(out.toString()).describedAs("CONFIG=$out").doesNotContain("hunter2-plain")
+            if (expected != null) assertThat(out.toString()).describedAs("CONFIG=$out").contains(expected)
+        }
+    }
+
+    fun `test the data source widget flags a plain password`() {
+        val widget = cz.xprees.secrets.database.InfisicalAuthWidget(project)
+        assertThat(widget.passwordRefused).isFalse()
+        widget.password.text = "hunter2-plain"
+        assertThat(widget.passwordRefused).isTrue()
+        assertThat(widget.password.textField.getClientProperty("JComponent.outline")).isEqualTo("error")
+        widget.password.text = "infisical://DB_PASSWORD"
+        assertThat(widget.passwordRefused).isFalse()
+        assertThat(widget.password.textField.getClientProperty("JComponent.outline")).isNull()
+    }
+
+    fun `test a legacy plain password is never shown or written again but still connects`() {
+        val legacyPoint = proxy<DatabaseConnectionPoint> { method, args ->
+            if (method.name == "getAdditionalProperty") {
+                when (args?.get(0)) {
+                    InfisicalDatabaseAuthProvider.PROP_USER -> "app_user"
+                    InfisicalDatabaseAuthProvider.PROP_PASSWORD -> "legacy-plain"
+                    else -> null
+                }
+            } else {
+                null
+            }
+        }
+        val saved = LinkedHashMap<String, String>()
+        val config = proxy<DatabaseConnectionConfig> { method, args ->
+            if (method.name == "setAdditionalProperty") saved[args!![0] as String] = args[1] as String
+            null
+        }
+        val widget = cz.xprees.secrets.database.InfisicalAuthWidget(project)
+        widget.reset(legacyPoint, false)
+        // Loaded: not put on screen, a warning instead
+        assertThat(widget.legacyPlainPassword).isTrue()
+        assertThat(widget.password.text).isEmpty()
+        assertThat(widget.legacyWarningShown).isTrue()
+        // Saving the untouched dialog doesn't write it (it stays where it is, so the data source still connects)
+        widget.save(config, false)
+        assertThat(saved).containsEntry(InfisicalDatabaseAuthProvider.PROP_USER, "app_user")
+            .doesNotContainKey(InfisicalDatabaseAuthProvider.PROP_PASSWORD)
+        // A reference replaces it
+        widget.password.text = "infisical://DB_PASSWORD"
+        assertThat(widget.legacyWarningShown).isFalse()
+        widget.save(config, false)
+        assertThat(saved).containsEntry(InfisicalDatabaseAuthProvider.PROP_PASSWORD, "infisical://DB_PASSWORD")
+        // Or *Remove* clears it
+        saved.clear()
+        widget.reset(legacyPoint, false)
+        widget.removeLegacyPassword()
+        assertThat(widget.legacyWarningShown).isFalse()
+        widget.save(config, false)
+        assertThat(saved).containsEntry(InfisicalDatabaseAuthProvider.PROP_PASSWORD, "")
+
+        // Connecting with it still works (nobody is locked out), with a warning
+        val properties = HashMap<String, String>()
+        val connection = proxy<ProtoConnection> { method, _ ->
+            when (method.name) {
+                "getProject" -> project
+                "getConnectionPoint" -> legacyPoint
+                "getConnectionProperties" -> properties
+                else -> null
+            }
+        }
+        val proceed = kotlinx.coroutines.runBlocking { InfisicalDatabaseAuthProvider().interceptConnection(connection, false) }
+        assertThat(proceed).isTrue()
+        assertThat(properties).containsEntry("user", "app_user").containsEntry("password", "legacy-plain")
     }
 
     private inline fun <reified T> proxy(crossinline handler: (java.lang.reflect.Method, Array<Any?>?) -> Any?): T =

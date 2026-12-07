@@ -199,7 +199,7 @@ configuration's variables:
 |---|---|
 | M1 | Platform `CommonProgramRunConfigurationParameters` (Application, JUnit, TestNG, Spring Boot, Kotlin, shell scripts, …), Gradle and other external-system run configurations, Maven |
 | M2 | Node.js / npm / Bun, Python (incl. FastAPI, Django, pytest), Go, Docker image / Dockerfile / Compose (the Docker run configuration's environment variables: the container's environment, or the `docker compose` process environment for `${VAR}` interpolation; no temporary env file was needed), `.env` files holding references, Terminal (opt-in per project, through the terminal's `ShellExecOptionsCustomizer`, which replaces the deprecated `LocalTerminalCustomizer` and is still marked experimental) |
-| M4 (done) | Rider `.NET Project` and `.NET Executable` configurations (ASP.NET Core included), patched through the platform's public XML form of environment variables, so no Rider API is needed; launch-profile configurations read `launchSettings.json` and can't be patched. `appsettings*.json` awareness (`Section__Key` ⇄ `Section:Key`): overridden settings marked, plaintext secrets reported. Database data sources: an "Infisical" authentication provider (`connectionInterceptor`) whose user and password are references resolved at connect time |
+| M4 (done) | Rider `.NET Project` and `.NET Executable` configurations (ASP.NET Core included), patched through the platform's public XML form of environment variables, so no Rider API is needed; launch-profile configurations read `launchSettings.json` and can't be patched. `appsettings*.json` awareness (`Section__Key` ⇄ `Section:Key`): overridden settings marked, plaintext secrets reported. Database data sources: an "EnvBridge secrets" authentication provider (`connectionInterceptor`) whose password is a reference (plain passwords are refused, see *Data source passwords are references only*) and whose user is a reference or a plain name, resolved at connect time |
 
 ### Variable names are untrusted (threat model)
 
@@ -217,6 +217,28 @@ keys, Bitwarden custom fields). `core/resolve/EnvNames` checks names at every si
   dotenv parsers read back (`[A-Za-z_][A-Za-z0-9_.\-]*`), so a name can't add or change a line.
 
 Warnings show names escaped (control characters as `\n`, `\u001b`, …) and shortened, and never values.
+
+### Data source passwords are references only (threat model)
+
+The "EnvBridge secrets" authentication (`database/InfisicalDatabaseAuthProvider`) saves its fields as data source *additional
+properties*. The Database plugin writes those into the CONFIG part, the shared `.idea/dataSources.xml` that projects commit
+(`LocalDataSourceSerialization.serializeHeaderInner` keeps only `user` / `storage` out of it); only `secret-storage`,
+`auth-provider` and `user-name` go to the ignored `dataSources.local.xml`. Earlier versions invited "a plain value" and saved
+whatever was typed, so a password could be committed in cleartext (audit ENV-05, CWE-312).
+
+- **Only references are saved.** `PasswordValue.of` reads the field with every provider's reference grammar
+  (`SecretReference.parse`, as `EnvResolution.plan` reads launch values). `save()` writes a reference or a blank; a plain value or
+  a malformed reference is never written, and the stored property is left as it was. `AuthWidget` has no validation hook, so the
+  widget marks the field (error outline, an inline error row) as soon as it holds such a value. The user may stay a plain name:
+  it isn't a secret, and the IDE's own user name sits in the data source too.
+- **The field stays a text field.** What it may hold is a reference, which isn't secret, has to be checked by eye and is written
+  by the "…" picker; a `JBPasswordField` would hide exactly that. A plain value is refused, not kept.
+- **Legacy plain passwords keep working, but are never written again.** `reset()` doesn't put one into the field (it is never on
+  screen) and shows a warning with a *Remove* link; `save()` leaves the property untouched while the field is blank, so the data
+  source still connects, until a reference replaces it or *Remove* clears it. `interceptConnection` still passes it to the
+  driver and warns once per data source and IDE session. Locking users out of their databases on upgrade would be worse than a
+  value that is already in the repository's history; the warning tells them to rotate it into a secret manager or the IDE's
+  *User & Password* authentication (PasswordSafe).
 
 ### Project files can be symbolic links (threat model)
 
@@ -2893,6 +2915,7 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
 | Values for `wrangler dev` left on disk or committed | Launches pass values only through the process environment (in memory). Plain values go into `.dev.vars` only by an explicit action with a confirmation and the production guard, written owner-only by an atomic move, with a `.gitignore` entry offered; references in `.env` are preferred. Seeding the local store sends each value on `wrangler`'s stdin, never argv, and needs a trusted project. |
 | Phishing of a device-code style sign-in (Doppler) | The IDE shows the code it asked for and tells the user to approve only if the browser shows the same one; the polling code never leaves the IDE except to Doppler, in a request body; only an `https` sign-in address is opened. |
 | Secret values copied into a committed `.env.example` | *Update .env.example* and the template fix write `KEY=` only, *Create .env from Template…* writes references (binding comments); no template feature reads a secret's value. Templates get no plaintext-secret warnings or binding intentions, so nothing suggests putting a reference or value there. |
+| Database password committed in `.idea/dataSources.xml` | The data source authentication saves only references for the password; a plain value is refused in the dialog and never written. A plain password from an earlier version is never shown, still connects with a warning, and is replaced or removed from the dialog. |
 | Repository commits a symbolic link where EnvBridge writes or merges a file (`.env -> .git/config`, `.dev.vars -> ~/.aws/credentials`) | `SafeProjectFiles` refuses a linked file, or one whose folder links out of the project, before reading or writing it; the link is left alone and the user is told. |
 | Untrusted repository steers resolution (committed `.idea/workspace.xml` with terminal references, "only use the bound project" off, an empty production list; run configurations, `.env` files, data sources) | Nothing is resolved for a project that isn't trusted (`ProjectTrust`): launches, terminals, `.dev.vars`, seeding, editor reveals and the background key listings. Project state lives in the IDE's product workspace file, which a repository can't commit; old `workspace.xml` state is imported once, only in a trusted project. The project's production list only adds to the global pattern. |
 | Untrusted repository ships run configurations with references | Running a configuration hands the referenced secrets to its code, as running it with any environment would. References are visible in the run configuration, and the IDE's Trusted Projects mode keeps untrusted projects from running anything. |
