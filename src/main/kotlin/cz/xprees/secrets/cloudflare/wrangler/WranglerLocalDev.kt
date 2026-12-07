@@ -176,7 +176,8 @@ object GitIgnore {
         var ignored = false
         for (dir in directories) {
             val ignoreFile = dir.resolve(".gitignore")
-            if (!Files.isRegularFile(ignoreFile)) continue
+            // Git doesn't follow a symbolic link named .gitignore in the work tree, so neither does this (and it reads nothing through one)
+            if (!Files.isRegularFile(ignoreFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
             val lines = runCatching { Files.readAllLines(ignoreFile) }.getOrNull() ?: continue
             val relative = dir.relativize(target).toString().replace('\\', '/')
             matches(lines, relative)?.let { ignored = it }

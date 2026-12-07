@@ -217,6 +217,26 @@ keys, Bitwarden custom fields). `core/resolve/EnvNames` checks names at every si
 
 Warnings show names escaped (control characters as `\n`, `\u001b`, …) and shortened, and never values.
 
+### Project files can be symbolic links (threat model)
+
+A repository can commit symbolic links, and both the IDE's VFS (`SafeFileOutputStream` truncates the file in place) and plain
+NIO follow them. A committed `.env -> .git/config` plus a template whose unbound lines are `[core]` / `fsmonitor = <cmd>` would
+make *Create .env from Template…* write git configuration that the next `git status` runs; `.dev.vars -> ~/.aws/credentials` would
+make *Fill .dev.vars* copy the credentials into the work tree. `core/io/SafeProjectFiles` is checked before every read-then-write
+of a file whose name comes from the project (`.env`, `.env.local`, `.env.<env>`, `.env.example` and the other templates,
+`.dev.vars`, `.gitignore`, the `.env` files *Move* updates references in):
+
+- the file must not be a symbolic link (dangling ones included), wherever it points;
+- under the project's base path or a content root, its real location (the parent's real path plus its name) must stay under that
+  root's real path, so a folder that links out of the project is refused; links that stay inside are fine;
+- outside every project root (a parent repository's `.gitignore`), only the link check applies: that location was not chosen by
+  the repository.
+
+A refused file is never read, followed, replaced or deleted; the action stops before asking anything and says which file and why.
+The `.dev.vars` merge reads with `NOFOLLOW_LINKS`. `GitIgnore` ignores a linked `.gitignore`, as git does. Edits to a document the
+user has open in an editor (intentions, quick-fixes, *Move File to Secret Manager*) are not checked: they change the text the user
+is looking at.
+
 ## Caching
 
 - Values are kept **in memory only**. Browsing and editor features use a short-lived cache (default 5 minutes, configurable),
@@ -2822,6 +2842,7 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
 | Values for `wrangler dev` left on disk or committed | Launches pass values only through the process environment (in memory). Plain values go into `.dev.vars` only by an explicit action with a confirmation and the production guard, written owner-only by an atomic move, with a `.gitignore` entry offered; references in `.env` are preferred. Seeding the local store sends each value on `wrangler`'s stdin, never argv, and needs a trusted project. |
 | Phishing of a device-code style sign-in (Doppler) | The IDE shows the code it asked for and tells the user to approve only if the browser shows the same one; the polling code never leaves the IDE except to Doppler, in a request body; only an `https` sign-in address is opened. |
 | Secret values copied into a committed `.env.example` | *Update .env.example* and the template fix write `KEY=` only, *Create .env from Template…* writes references (binding comments); no template feature reads a secret's value. Templates get no plaintext-secret warnings or binding intentions, so nothing suggests putting a reference or value there. |
+| Repository commits a symbolic link where EnvBridge writes or merges a file (`.env -> .git/config`, `.dev.vars -> ~/.aws/credentials`) | `SafeProjectFiles` refuses a linked file, or one whose folder links out of the project, before reading or writing it; the link is left alone and the user is told. |
 | Untrusted repository ships run configurations with references | Running a configuration hands the referenced secrets to its code, as running it with any environment would. References are visible in the run configuration, and the IDE's Trusted Projects mode keeps untrusted projects from running anything. |
 
 ## Milestones

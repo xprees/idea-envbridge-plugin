@@ -291,6 +291,11 @@
   names made of letters, digits and `_` are written, for every shell. Command Prompt also leaves out values containing `"`. Names
   written into `.env.example` and `.dev.vars` must be valid dotenv keys. Names no process can hold (empty, `=`, control
   characters) are left out of launches and terminal tabs. Every left-out name is listed in a warning
+- **Security: EnvBridge no longer writes or reads project files through symbolic links.** *Create .env from Template…*,
+  *Update .env.example*, *Fill .dev.vars* (values and references), the `.gitignore` offers and the reference updates after a move
+  followed a link committed to the repository, so e.g. a `.env` linked to `.git/config` could be turned into git configuration that
+  runs a command, and a linked `.dev.vars` copied the file it pointed to into the project. They now refuse a file that is a symbolic
+  link, or whose folder links out of the project, with a message naming the file; the link and its target are left alone
 - Connection dialog: the password-storage hint read "Settings › Appearance Behavior": the bundle turned the `&` into a mnemonic
   marker, which was dropped; it now reads "Appearance & Behavior"
 - Connection dialog: switching the sign-in method (e.g. Vault OIDC → Token) cleared options every method shares (Vault's

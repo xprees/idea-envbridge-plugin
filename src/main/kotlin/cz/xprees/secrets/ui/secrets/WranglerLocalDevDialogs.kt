@@ -177,7 +177,7 @@ class FillDevVarsDialog(
         gitignore.isSelected = needsIgnore
         val known = keys ?: return
         val names = model.worker(env)?.required?.map { it.value }?.filter { it.isNotBlank() }.orEmpty()
-        table.rows = DevVarsFill.rows(names, known, DevVarsFill.existingNames(target))
+        table.rows = DevVarsFill.rows(names, known, DevVarsFill.existingNames(target, project))
         isOKActionEnabled = true
         updateStatus()
     }
@@ -340,19 +340,26 @@ class SeedLocalSecretsStoreDialog(
         } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
             return
         }
+        var ignoreRefused: String? = null
         val ignored = if (gitignore.isVisible && gitignore.isSelected && report.written.isNotEmpty()) {
-            DevVarsFill.addIgnorePattern(project, stateFile, WranglerLocalDev.STATE_PATTERN)
+            try {
+                DevVarsFill.addIgnorePattern(project, stateFile, WranglerLocalDev.STATE_PATTERN)
+            } catch (e: cz.xprees.secrets.core.io.UnsafeProjectFileException) {
+                ignoreRefused = e.message
+                null
+            }
         } else {
             null
         }
         super.doOKAction()
         val extra = listOfNotNull(
             ignored?.let { SecretsBundle.message("devvars.gitignore.added", it.fileName.toString()) },
+            ignoreRefused,
             report.failed.takeIf { it.isNotEmpty() }?.entries?.joinToString("\n") { "${it.key}: ${it.value}" },
         ).joinToString("\n")
         when {
             report.refused != null -> SecretsNotifications.error(project, SecretsBundle.message("seed.refused.title"), report.refused)
-            report.failed.isNotEmpty() -> SecretsNotifications.error(project, SecretsBundle.message("seed.done", report.written.size), extra)
+            report.failed.isNotEmpty() || ignoreRefused != null -> SecretsNotifications.error(project, SecretsBundle.message("seed.done", report.written.size), extra)
             else -> SecretsNotifications.info(project, SecretsBundle.message("seed.done", report.written.size), extra)
         }
     }

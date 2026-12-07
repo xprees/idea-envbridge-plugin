@@ -11,6 +11,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.vfs.VirtualFile
 import cz.xprees.secrets.SecretsBundle
+import cz.xprees.secrets.core.io.SafeProjectFiles
 import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.provider.SecretProvider
@@ -133,7 +134,8 @@ class ReferenceUpdater(private val project: Project) {
 
         val files = mutableListOf<Pair<VirtualFile, List<MovedReferences.Edit>>>()
         ProjectFileIndex.getInstance(project).iterateContent { file ->
-            if (!file.isDirectory && DotEnvLines.isDotEnv(file.name) && file.length < MAX_FILE_BYTES) {
+            // Never a symbolic link or a file outside the project: its text isn't the project's, and the edit would go through the link
+            if (!file.isDirectory && DotEnvLines.isDotEnv(file.name) && file.length < MAX_FILE_BYTES && SafeProjectFiles.problem(project, file) == null) {
                 val text = FileDocumentManager.getInstance().getDocument(file)?.text ?: runCatching { String(file.contentsToByteArray(), file.charset) }.getOrNull()
                 val varlock = SecretsAppSettings.getInstance().state.varlockCompatibility
                 val edits = text?.let { moved.edits(it, defaults) + if (varlock) moved.varlockEdits(it, defaults) else emptyList() }.orEmpty()
@@ -172,6 +174,7 @@ class ReferenceUpdater(private val project: Project) {
             .withGlobalUndo()
             .run<RuntimeException> {
                 for ((file, edits) in plan.files) {
+                    if (SafeProjectFiles.problem(project, file) != null) continue
                     val document = FileDocumentManager.getInstance().getDocument(file) ?: continue
                     // Only where the text is still what was found (the file may have changed since)
                     edits.sortedByDescending { it.start }.forEach { edit ->
