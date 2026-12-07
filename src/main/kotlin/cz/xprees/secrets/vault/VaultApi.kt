@@ -25,6 +25,16 @@ class VaultApi(val http: VaultHttp) {
      * the token has some access to). Null when the server doesn't offer it (it has no compatibility promise).
      */
     fun kvMounts(token: String, namespace: String): List<Mount>? {
+        val secret = uiMounts(token, namespace) ?: return null
+        return secret.entrySet().mapNotNull { (path, value) ->
+            val mount = value.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            if (isReservedMount(path)) return@mapNotNull null
+            kvVersionOf(mount)?.let { Mount(path.trimEnd('/'), it) }
+        }.sortedBy { it.path }
+    }
+
+    /** The `data.secret` part of `sys/internal/ui/mounts` (mount path with a trailing slash -> description); null when not offered. */
+    private fun uiMounts(token: String, namespace: String): JsonObject? {
         val response = http.send("GET", "sys/internal/ui/mounts", token, namespace)
         if (response.status == 404 || response.status == 405) return null
         if (!response.isSuccess) {
@@ -32,12 +42,62 @@ class VaultApi(val http: VaultHttp) {
             if (failure.kind == Kind.FORBIDDEN) return null
             throw failure
         }
-        val secret = response.json().asJsonObject.get("data")?.takeIf { it.isJsonObject }?.asJsonObject
-            ?.get("secret")?.takeIf { it.isJsonObject }?.asJsonObject ?: return emptyList()
-        return secret.entrySet().mapNotNull { (path, value) ->
-            val mount = value.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
-            kvVersionOf(mount)?.let { Mount(path.trimEnd('/'), it) }
-        }.sortedBy { it.path }
+        return runCatching { response.json().asJsonObject.obj("data") }.getOrNull()?.obj("secret") ?: JsonObject()
+    }
+
+    /**
+     * The secrets engines of `sys/mounts` (mount path with a trailing slash -> description), for a token allowed to read it (it
+     * needs a policy on `sys/mounts`; most tokens have none). Null when refused or not offered.
+     */
+    private fun sysMounts(token: String, namespace: String): JsonObject? {
+        val response = http.send("GET", "sys/mounts", token, namespace)
+        if (!response.isSuccess) {
+            val failure = VaultHttp.failure(response, "Listing secret engines")
+            if (failure.kind == Kind.AUTH_REQUIRED) throw failure
+            return null
+        }
+        val root = runCatching { response.json().asJsonObject }.getOrNull() ?: return null
+        // Newer servers wrap the mounts in data; older ones put them at the top level (next to request_id and the like)
+        return root.obj("data") ?: root
+    }
+
+    /**
+     * What the server says about [mount]: the Vault CLI's preflight ([kvVersion]), else the mount listings the token may read
+     * (`sys/internal/ui/mounts`, then `sys/mounts`). [Confirmation.version] is set only when the server confirms that [mount]
+     * is a KV secrets engine (type `kv` or `generic`); another kind of engine is CONFIGURATION, and so is a mount in Vault's
+     * [RESERVED_MOUNTS]. Nothing here reads the mount itself: a path that merely answers like a secret is never taken for KV.
+     */
+    fun confirmKv(token: String, namespace: String, mount: String): Confirmation {
+        if (isReservedMount(mount)) throw reservedMount(mount)
+        val preflight = http.send("GET", "sys/internal/ui/mounts/${VaultHttp.path(mount)}", token, namespace)
+        if (preflight.isSuccess) {
+            val data = runCatching { preflight.json().asJsonObject.obj("data") }.getOrNull()
+            if (data != null) describedKvVersion(data, mount)?.let { return Confirmation(it, refused = false) }
+        } else {
+            val failure = VaultHttp.failure(preflight, "Checking the secrets engine at $mount")
+            if (failure.kind == Kind.AUTH_REQUIRED) throw failure
+        }
+        val key = mount.trim('/') + "/"
+        for (listing in sequenceOf({ uiMounts(token, namespace) }, { sysMounts(token, namespace) })) {
+            val entry = listing()?.get(key)?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+            describedKvVersion(entry, mount)?.let { return Confirmation(it, refused = false) }
+        }
+        return Confirmation(null, refused = preflight.status == 403)
+    }
+
+    /**
+     * The answer of [confirmKv]: the KV [version] of a confirmed KV mount, or null when the server didn't confirm it ([refused]
+     * when the preflight was refused, as Vault does for a token without access and for a path that is no mount).
+     */
+    data class Confirmation(val version: Int?, val refused: Boolean)
+
+    /** The KV version of a mount described by the server; null when the description has no type; CONFIGURATION for another engine. */
+    private fun describedKvVersion(description: JsonObject, mount: String): Int? {
+        val type = description.get("type")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
+        return kvVersionOf(description) ?: throw SecretProviderException(
+            Kind.CONFIGURATION,
+            "$mount is a $type secrets engine; EnvBridge reads KV secrets engines (version 1 or 2)",
+        )
     }
 
     /**
@@ -55,18 +115,17 @@ class VaultApi(val http: VaultHttp) {
             return null
         }
         val data = runCatching { response.json().asJsonObject.obj("data") }.getOrNull() ?: return null
-        val type = data.get("type")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
-        return kvVersionOf(data) ?: throw SecretProviderException(
-            Kind.CONFIGURATION,
-            "$mount is a $type secrets engine; EnvBridge reads KV secrets engines (version 1 or 2)",
-        )
+        return describedKvVersion(data, mount)
     }
 
     /**
      * Probes the KV version of [mount] when [kvVersion] can't tell, by reading [path] (listing the mount's root for an empty
-     * path or a name a KV v2 engine reserves) the way KV v1 addresses it: an answer means version 1, a 404 with KV v2's
-     * "invalid path for a versioned K/V secrets engine" warning version 2, a plain 404 (no such secret) version 1. Null when
-     * the probe says nothing (refused, or no such mount).
+     * path or a name a KV v2 engine reserves) the way KV v1 addresses it: an answer shaped like KV v1's ([looksLikeKv1]) means
+     * version 1, a 404 with KV v2's "invalid path for a versioned K/V secrets engine" warning version 2, a plain 404 (no such
+     * secret) version 1. Null when the probe says nothing (refused, no such mount, or an answer that isn't KV's).
+     *
+     * A probe never tells that [mount] is a KV engine at all (other engines answer reads too; `auth/token/lookup-self` answers
+     * with the token itself), so callers use it only for a mount the user configured as KV (see docs/DESIGN.md, "KV version 1").
      */
     fun probeKvVersion(token: String, namespace: String, mount: String, path: String): Int? {
         val segments = VaultHttp.path(path)
@@ -77,7 +136,7 @@ class VaultApi(val http: VaultHttp) {
             http.send("GET", "${VaultHttp.path(mount)}/$segments", token, namespace)
         }
         return when {
-            response.isSuccess -> 1
+            response.isSuccess -> if (looksLikeKv1(response, probeRoot)) 1 else null
             response.status != 404 -> null
             isVersionedKvAnswer(response) -> 2
             // A 404 with an error ("no handler for route") means there is no such mount here
@@ -346,6 +405,22 @@ class VaultApi(val http: VaultHttp) {
 
         private fun displayPath(path: String) = "/" + path.trim('/')
 
+        /**
+         * Paths Vault keeps for itself, never a secrets engine EnvBridge may read: `auth/` (sign-in methods, and the token's own
+         * `auth/token/lookup-self`), `sys/`, `identity/` and the per-token `cubbyhole/`.
+         */
+        val RESERVED_MOUNTS = setOf("auth", "sys", "identity", "cubbyhole")
+
+        /** Whether [mount] (`auth`, `sys/x`, `/identity/`) is in one of Vault's [RESERVED_MOUNTS]; Vault's paths are case-sensitive. */
+        fun isReservedMount(mount: String): Boolean = mount.trim('/').substringBefore('/') in RESERVED_MOUNTS
+
+        /** The refusal of a reserved [mount]. */
+        fun reservedMount(mount: String) = SecretProviderException(
+            Kind.CONFIGURATION,
+            "${mount.trim('/').substringBefore('/')}/ is reserved by Vault and is not a KV secrets engine; EnvBridge never reads " +
+                "secrets from ${RESERVED_MOUNTS.joinToString { "$it/" }}",
+        )
+
         /** Names a KV v2 engine gives meaning to below its mount: a KV v1-style probe of them could be answered by KV v2. */
         private val KV2_RESERVED = setOf("data", "metadata", "config", "delete", "undelete", "destroy", "subkeys", "detailed-metadata")
 
@@ -360,6 +435,20 @@ class VaultApi(val http: VaultHttp) {
             val version = mount.obj("options")?.get("version")?.takeIf { it.isJsonPrimitive }?.asString
             return if (version == "2") 2 else 1
         }
+
+        /**
+         * Whether a successful KV v1-style probe answer is shaped like KV v1's: a JSON object with a `data` object, no `auth` and
+         * no lease (a dynamic secret has a `lease_id`); a LIST answers `data.keys`, a read carries KV v1's refresh interval
+         * (`lease_duration` above 0). The token's own `auth/token/lookup-self`, for one, has none.
+         */
+        private fun looksLikeKv1(response: VaultHttp.Response, list: Boolean): Boolean = runCatching {
+            val body = JsonParser.parseString(response.body).asJsonObject
+            val data = body.obj("data") ?: return false
+            if (body.get("auth")?.isJsonNull == false) return false
+            if (body.get("lease_id")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty().isNotEmpty()) return false
+            if (list) data.get("keys")?.isJsonArray == true
+            else (body.get("lease_duration")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L) > 0L
+        }.getOrDefault(false)
 
         /** Vault's `errors` of a response (empty when there are none or the body isn't JSON). */
         private fun errors(response: VaultHttp.Response): List<String> = runCatching {

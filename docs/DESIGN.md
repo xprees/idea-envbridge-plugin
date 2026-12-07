@@ -994,7 +994,7 @@ environment layout) is described in [Environment layout](#environment-layout). E
 | Purpose | Call |
 |---|---|
 | Mounts the token can use | `GET /v1/sys/internal/ui/mounts` (type `kv` / `generic`, with their versions); no compatibility promise, so mounts can also be listed in the connection |
-| A mount's KV version | `GET /v1/sys/internal/ui/mounts/<mount>` → `data.options.version` (see [KV version 1](#kv-version-1)) |
+| A mount's KV version | `GET /v1/sys/internal/ui/mounts/<mount>` → `data.type` and `data.options.version`, else the listing above or `GET /v1/sys/mounts`; a mount the server doesn't confirm as KV is not read unless configured (see [KV version 1](#kv-version-1)) |
 | Folders and secrets of a path | KV v2 `LIST /v1/<mount>/metadata/<path>`, KV v1 `LIST /v1/<mount>/<path>` (`GET …?list=true`); keys ending in `/` are folders |
 | Fields of a secret | KV v2 `GET /v1/<mount>/data/<path>` → `data.data`, KV v1 `GET /v1/<mount>/<path>` → `data`; non-string values are passed as JSON |
 | Check / renew the token | `GET /v1/auth/token/lookup-self`, `POST /v1/auth/token/renew-self` |
@@ -1053,11 +1053,30 @@ upgraded meanwhile (`vault kv enable-versioning`): a KV v1-style request to a KV
 warning "Invalid path for a versioned K/V secrets engine", which EnvBridge reports ("is a KV version 2 engine now; refresh")
 instead of reading it as "no such secret", so a stale version can't make a secret look empty or send a write to a wrong path.
 
-**When the preflight doesn't answer** (an old server without the endpoint, a proxy that blocks `sys/`, or a token Vault refuses
-there; Vault also answers 403 for a mount that doesn't exist), the version is **probed at the operation's own path, the KV v1
-way**: `GET <mount>/<path>` (or `LIST <mount>/` for the mount's root and for a first segment a KV v2 engine reserves: `data`,
+**Only mounts confirmed as KV are read** (security fix ENV-04). A reference names its mount, and a reference can come from a
+file someone else wrote. Before, a preflight refused with 403 followed by any 2xx answer to the KV v1-style probe made the mount
+"KV v1", and KV v1 returns the whole `data` object as fields: `vault://auth/token/lookup-self#id` read the token lookup and
+returned the Vault token itself as a secret. Now:
+
+- `auth/`, `sys/`, `identity/` and `cubbyhole/` (`VaultApi.RESERVED_MOUNTS`, matched on the first segment of the mount,
+  case-sensitively as Vault's router is) are refused by the reference grammar (full form, and a layout `?project=`), by the
+  *KV mounts* setting and again by the client before any request. They are never secrets engines EnvBridge may read.
+- `VaultApi.confirmKv` asks the server what the mount is: the preflight, else the `sys/internal/ui/mounts` listing, else
+  `sys/mounts` (only tokens with a policy on it can read it). Type `kv` or `generic` confirms it, with the version taken from
+  `options.version`. Any other type is refused (CONFIGURATION), as before. None of these read the mount itself.
+- A mount the server doesn't confirm is read only when it is one of the connection's configured **KV mounts**, which means the
+  user vouched that it is KV. Only for such a mount is the version probed (below), and only an answer shaped like KV v1's counts
+  as version 1 (`data` object, no `auth`, no `lease_id`, and either `data.keys` for a LIST or KV v1's refresh interval,
+  `lease_duration` > 0, for a read). Any other unconfirmed mount, such as one only a reference names, is refused with a message
+  that says why and how to add it (FORBIDDEN when the preflight was refused, else CONFIGURATION). Real Vault and OpenBao let any
+  token with some capability below a mount read its preflight, so this only affects servers or proxies that hide `sys/`, and
+  configuring the mounts there was already needed to list them.
+
+**When the preflight doesn't answer** for a configured mount (an old server without the endpoint, a proxy that blocks `sys/`, or a
+token Vault refuses there; Vault also answers 403 for a mount that doesn't exist), the version is **probed at the operation's own
+path, the KV v1 way**: `GET <mount>/<path>` (or `LIST <mount>/` for the mount's root and for a first segment a KV v2 engine reserves: `data`,
 `metadata`, `config`, `delete`, `undelete`, `destroy`, `subkeys`, `detailed-metadata`, whose KV v1-style read KV v2 would answer
-itself). An answer means KV v1; a 404 with KV v2's "invalid path" warning means KV v2; a plain 404 (`{"errors":[]}`, no such
+itself). An answer shaped like KV v1's (see above) means KV v1; a 404 with KV v2's "invalid path" warning means KV v2; a plain 404 (`{"errors":[]}`, no such
 secret) means KV v1, since a KV v2 engine never answers a non-prefixed path that way; a 404 with an error (`no handler for
 route`: no such mount) and anything else (403) say nothing. When neither tells, the operation uses **KV v2 and nothing is
 remembered** (the behaviour before KV v1 support, so no KV v2 setup changes). Why this order rather than "try the KV v2 path and

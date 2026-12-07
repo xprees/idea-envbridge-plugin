@@ -73,6 +73,27 @@ class VaultGrammarTest {
     }
 
     @Test
+    fun `Vault's reserved paths are refused as mounts`() {
+        for (mount in listOf("auth", "sys", "identity", "cubbyhole")) {
+            assertThatThrownBy { parse("vault://$mount/token/lookup-self#id") }
+                .isInstanceOf(IllegalArgumentException::class.java)
+                .hasMessageContaining("reads from $mount/, which Vault reserves for itself")
+                .hasMessageContaining("only from KV secrets engines")
+        }
+        assertThatThrownBy { parse("vault://auth/token/lookup-self#*") }.hasMessageContaining("reserves")
+        assertThatThrownBy { parse("vault://sys/x#f?namespace=team-a") }.hasMessageContaining("reserves")
+        // a mount written with an encoded slash is still below auth/
+        assertThatThrownBy { parse("vault://auth%2Ftoken/lookup-self#id") }.hasMessageContaining("reads from auth/")
+        // a layout project on a reserved mount
+        assertThatThrownBy { parse("vault://./db#f?project=cubbyhole/{env}") }.hasMessageContaining("reads from cubbyhole/")
+        // names that only start like one, and other letter cases (Vault's paths are case-sensitive), stay mounts
+        assertThat(parse("vault://authority/app#k").projectId).isEqualTo("authority")
+        assertThat(parse("vault://system/app#k").projectId).isEqualTo("system")
+        assertThat(parse("vault://Auth/app#k").projectId).isEqualTo("Auth")
+        assertThat(parse("vault://secret/auth/token#k").path).isEqualTo("/auth/token")
+    }
+
+    @Test
     fun `short form names the bound project's root or a folder of it`() {
         val root = parse("vault://#password")
         assertThat(root).isEqualTo(SecretReference("vault", key = "password"))

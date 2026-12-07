@@ -186,6 +186,10 @@ object VaultAuthMethods {
             SecretsBundle.message("auth.vault.option.mounts.label"),
             required = false,
             hint = SecretsBundle.message("auth.vault.option.mounts.hint"),
+            validate = { value ->
+                value.split(',').map { it.trim().trim('/') }.firstOrNull { it.isNotEmpty() && VaultApi.isReservedMount(it) }
+                    ?.let { SecretsBundle.message("auth.vault.option.mounts.reserved", it.substringBefore('/')) }
+            },
         ),
         AuthOption(
             OPTION_ENVIRONMENT_LAYOUT,
@@ -301,7 +305,8 @@ class VaultClient(private val connection: SecretConnection) : SecretsClient {
 
     /** The KV mounts: configured, else listed from the server (remembering their versions). */
     private fun mounts(): List<String> {
-        val configured = csv(connection.option(VaultAuthMethods.OPTION_MOUNTS)).map { it.trim('/') }.filter { it.isNotEmpty() }
+        val configured = configuredMounts()
+        configured.firstOrNull(VaultApi::isReservedMount)?.let { throw VaultApi.reservedMount(it) }
         val mounts = configured.ifEmpty {
             val listed = auth.withToken { api.kvMounts(it, auth.loginNamespace) }.orEmpty()
             // The listing says each mount's version: the first read needn't ask again
@@ -460,16 +465,38 @@ class VaultClient(private val connection: SecretConnection) : SecretsClient {
     }
 
     /**
-     * The KV version of [mount] in [namespace]: remembered ([VaultKvVersions]), else asked the way the Vault CLI asks
-     * ([VaultApi.kvVersion]), else probed at [path] ([VaultApi.probeKvVersion]). When nothing tells, KV v2, as before KV v1
-     * was supported, and not remembered (see docs/DESIGN.md, "KV version 1").
+     * The KV version of [mount] in [namespace]: remembered ([VaultKvVersions]), else confirmed by the server
+     * ([VaultApi.confirmKv]: the Vault CLI's preflight, else the mount listings the token may read). A mount the server doesn't
+     * confirm is read only when the user configured it as a KV mount on the connection (the token may not ask about it): then
+     * the version is probed at [path] ([VaultApi.probeKvVersion]) and, when the probe doesn't tell, KV v2, as before KV v1 was
+     * supported (not remembered). Any other mount, such as one only a reference names, is refused: a path that merely answers
+     * a read is never taken for a KV secret. See docs/DESIGN.md, "KV version 1".
      */
     private fun kvVersion(token: String, namespace: String, mount: String, path: String): Int {
+        if (VaultApi.isReservedMount(mount)) throw VaultApi.reservedMount(mount)
         VaultKvVersions.get(connection, namespace, mount)?.let { return it }
-        val detected = api.kvVersion(token, namespace, mount) ?: api.probeKvVersion(token, namespace, mount, path) ?: return 2
+        val confirmation = api.confirmKv(token, namespace, mount)
+        confirmation.version?.let {
+            VaultKvVersions.put(connection, namespace, mount, it)
+            return it
+        }
+        if (mount.trim('/') !in configuredMounts()) {
+            throw SecretProviderException(
+                if (confirmation.refused) SecretProviderException.Kind.FORBIDDEN else SecretProviderException.Kind.CONFIGURATION,
+                "Vault didn't confirm that $mount is a KV secrets engine " +
+                    (if (confirmation.refused) "(the token may not read sys/internal/ui/mounts/$mount, or there is no such mount)" else "(the server doesn't say)") +
+                    ", so EnvBridge doesn't read it. If $mount is a KV mount the token can read, add it to the KV mounts in the " +
+                    "settings of '${connection.name}'.",
+            )
+        }
+        val detected = api.probeKvVersion(token, namespace, mount, path) ?: return 2
         VaultKvVersions.put(connection, namespace, mount, detected)
         return detected
     }
+
+    /** The KV mounts configured on the connection (none: they are listed from the server), without slashes around them. */
+    private fun configuredMounts(): List<String> =
+        csv(connection.option(VaultAuthMethods.OPTION_MOUNTS)).map { it.trim('/') }.filter { it.isNotEmpty() }
 
     // ---- Writes ------------------------------------------------------------------------------------------------------
 

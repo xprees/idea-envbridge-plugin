@@ -62,6 +62,20 @@ class MockVault : AutoCloseable {
     @Volatile
     var mountsEndpoint = true
 
+    /**
+     * Secrets engines that are not KV (mount -> type, e.g. "totp"): described by the preflight and the listings with their type,
+     * and answering every request below them with 200 and a `data` object, as a non-KV engine answering a read does.
+     */
+    val engines: MutableMap<String, String> = ConcurrentHashMap()
+
+    /** Answer `sys/mounts` (every engine with its type); false answers 403, as for the usual token without a policy on it. */
+    @Volatile
+    var sysMountsReadable = false
+
+    /** Include the client token as `id` in the `auth/token/lookup-self` reply, as real Vault and OpenBao do. */
+    @Volatile
+    var lookupSelfIncludesId = false
+
     /** Current version of each written secret ("namespace:mount/path"); seeded secrets are at version 1. */
     val versions = ConcurrentHashMap<String, Int>()
     private val deletedVersions = ConcurrentHashMap<String, Int>()
@@ -171,7 +185,8 @@ class MockVault : AutoCloseable {
             }
 
             path == "/v1/auth/token/lookup-self" -> requireToken()?.let { t ->
-                respond(exchange, 200, """{"data":{"display_name":"${t.name}","ttl":${t.ttl},"renewable":${t.renewable}}}""")
+                val id = if (lookupSelfIncludesId) ""","id":"$token"""" else ""
+                respond(exchange, 200, """{"data":{"display_name":"${t.name}","ttl":${t.ttl},"renewable":${t.renewable}$id}}""")
             }
 
             path == "/v1/auth/token/renew-self" -> requireToken()?.let { t ->
@@ -187,18 +202,30 @@ class MockVault : AutoCloseable {
             path == "/v1/sys/internal/ui/mounts" -> {
                 if (!mountsEndpoint) return respond(exchange, 404, """{"errors":[]}""")
                 requireToken() ?: return
-                val kv = mounts.entries.sortedBy { it.key }.joinToString(",") { (mount, version) -> "\"$mount/\":${mountJson(mount, version)}" }
-                respond(exchange, 200, """{"data":{"secret":{$kv,"cubbyhole/":{"type":"cubbyhole","options":null}},"auth":{}}}""")
+                respond(exchange, 200, """{"data":{"secret":{${allEngines()}},"auth":{}}}""")
+            }
+
+            path == "/v1/sys/mounts" -> {
+                requireToken() ?: return
+                if (!sysMountsReadable) return respond(exchange, 403, """{"errors":["1 error occurred:\n\t* permission denied\n\n"]}""")
+                respond(exchange, 200, """{"request_id":"r","data":{${allEngines()},"sys/":{"type":"system","options":null}}}""")
             }
 
             path.startsWith("/v1/sys/internal/ui/mounts/") -> {
                 requireToken() ?: return
                 val target = path.removePrefix("/v1/sys/internal/ui/mounts/").trim('/')
                 val mount = mountOf(target)
-                if (!mountPreflight || mount == null) {
+                val engine = engineOf(target)
+                if (!mountPreflight || (mount == null && engine == null)) {
                     return respond(exchange, 403, """{"errors":["preflight capability check returned 403, please ensure client's policies grant access to path \"$target/\""]}""")
                 }
+                if (mount == null) return respond(exchange, 200, """{"data":{"type":"${engines.getValue(engine!!)}","path":"$engine/","options":null}}""")
                 respond(exchange, 200, """{"data":${mountJson(mount, mounts.getValue(mount))}}""")
+            }
+
+            engineOf(path.removePrefix("/v1/")) != null -> {
+                requireToken() ?: return
+                respond(exchange, 200, """{"request_id":"r","lease_id":"","renewable":false,"lease_duration":0,"data":{"code":"123456"},"auth":null}""")
             }
 
             mountOf(path.removePrefix("/v1/"))?.let { mounts[it] != "2" } == true -> {
@@ -334,6 +361,17 @@ class MockVault : AutoCloseable {
 
     /** The mount in [mounts] that [path] (without `/v1/`) is in, the longest first; null for none. */
     private fun mountOf(path: String): String? = mounts.keys.filter { path == it || path.startsWith("$it/") }.maxByOrNull { it.length }
+
+    /** The non-KV engine in [engines] that [path] (without `/v1/`) is in; null for none. */
+    private fun engineOf(path: String): String? = engines.keys.filter { path == it || path.startsWith("$it/") }.maxByOrNull { it.length }
+
+    /** Every engine as the listings describe them ("mount/": {...}): the KV mounts, the other [engines] and cubbyhole. */
+    private fun allEngines(): String =
+        (
+            mounts.entries.sortedBy { it.key }.map { (mount, version) -> "\"$mount/\":${mountJson(mount, version)}" } +
+                engines.entries.sortedBy { it.key }.map { (mount, type) -> "\"$mount/\":{\"type\":\"$type\",\"path\":\"$mount/\",\"options\":null}" } +
+                "\"cubbyhole/\":{\"type\":\"cubbyhole\",\"options\":null}"
+            ).joinToString(",")
 
     private fun mountJson(mount: String, version: String): String =
         """{"type":"kv","path":"$mount/","options":${if (version.isEmpty()) "null" else """{"version":"$version"}"""}}"""

@@ -286,6 +286,13 @@
 
 ### Fixed
 
+- **Security: Vault secrets are read only from mounts the server confirms as KV.** A reference such as
+  `vault://auth/token/lookup-self#id` made EnvBridge read Vault's token lookup as if it were a KV version 1 secret, so the Vault
+  token itself came back as the "secret" value (and could reach a terminal or a launched process). References and the *KV mounts*
+  setting now refuse Vault's own paths `auth/`, `sys/`, `identity/` and `cubbyhole/` with a clear error. A mount is read only when
+  Vault confirms it is a KV secrets engine (its preflight, or a mount listing the token may read); when it can't, only a mount
+  entered in the connection's *KV mounts* is read, and an answer that doesn't look like KV version 1 is never taken for it.
+  Otherwise the read is refused, with a hint to add the mount to the connection's settings
 - **Security: secrets are resolved only for trusted projects.** A repository could commit `.idea/workspace.xml` (with `git add -f`) and so
   choose what new terminal tabs get (including variable names), turn *Only use the bound project* off, and replace the production
   pattern with a list that matches nothing, even in a project the user had not trusted. Now launches, terminals (*Load Secrets

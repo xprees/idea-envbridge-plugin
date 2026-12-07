@@ -24,6 +24,8 @@ import cz.xprees.secrets.core.reference.SecretReference
  * path; the namespace comes from the binding (or, with an environment layout, the connection) unless given. Short form: no
  * path, or a first segment `.`; it reads relative to the binding and, on a connection with a [VaultEnvironmentLayout], follows
  * the selected environment. (star) stands for `*`. See `docs/DESIGN.md`, "Environment layout".
+ *
+ * Vault's own paths `auth/`, `sys/`, `identity/` and `cubbyhole/` are never a mount a reference may name ([VaultApi.RESERVED_MOUNTS]).
  */
 object VaultGrammar : ReferenceGrammar {
     override fun parse(scheme: String, body: String, original: String): SecretReference {
@@ -46,6 +48,7 @@ object VaultGrammar : ReferenceGrammar {
 
         require(segments.size >= 2) { "Reference '$original' needs a mount and a secret path, as in vault://secret/app/db#field" }
         require(segments.none { it == "." || it == ".." }) { "Reference '$original' contains . or .. (write the secret's full path)" }
+        require(!VaultApi.isReservedMount(segments.first())) { reservedMessage(original, segments.first()) }
         require("env" !in query && "project" !in query) {
             "In '$original', ?env= and ?project= belong to the short form (vault://./path#field): a full path already names its secret"
         }
@@ -61,6 +64,11 @@ object VaultGrammar : ReferenceGrammar {
             connectionId = query["connection"]?.ifBlank { null },
         )
     }
+
+    /** Why a reference naming one of Vault's reserved paths ([VaultApi.RESERVED_MOUNTS]) is refused. */
+    private fun reservedMessage(original: String, mount: String): String =
+        "Reference '$original' reads from ${mount.trim('/').substringBefore('/')}/, which Vault reserves for itself (" +
+            VaultApi.RESERVED_MOUNTS.joinToString { "$it/" } + "); EnvBridge reads secrets only from KV secrets engines"
 
     /** `vault://#field`, `vault://./folder#field`: relative to the binding (and the selected environment, with a layout). */
     private fun parseShort(
@@ -85,6 +93,8 @@ object VaultGrammar : ReferenceGrammar {
             require(VaultLayoutProject.isLayoutId(it)) {
                 "In '$original', ?project=$it isn't an environment layout project (as in secret/myapp/{env}); for a mount, write its full path"
             }
+            val mount = VaultLayoutProject.parse(it)!!.mount
+            require(!VaultApi.isReservedMount(mount)) { reservedMessage(original, mount) }
         }
         return SecretReference(
             scheme = scheme,

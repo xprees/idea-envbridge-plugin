@@ -267,7 +267,7 @@ abstract class VaultServerTests(private val server: String) : BasePlatformTestCa
         assertThat(api.probeKvVersion(token, VaultApi.ROOT_NAMESPACE, "legacy", "/envbridge-rw/none-${System.nanoTime()}")).isEqualTo(1)
         // a KV v1-style read of a KV v2 mount (the policy allows secret/envbridge-probe) reaches the engine, which warns
         assertThat(api.probeKvVersion(token, VaultApi.ROOT_NAMESPACE, "secret", "/envbridge-probe")).isEqualTo(2)
-        // refused by the policy: the probe says nothing (the client then uses KV v2, as before KV v1 support)
+        // refused by the policy: the probe says nothing (for a configured mount the client then uses KV v2, as before KV v1 support)
         assertThat(api.probeKvVersion(token, VaultApi.ROOT_NAMESPACE, "secret", "/envbridge/app/db")).isNull()
     }
 
