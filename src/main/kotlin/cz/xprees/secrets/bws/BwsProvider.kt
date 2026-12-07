@@ -131,19 +131,24 @@ object BwsAuthMethods {
         ),
     )
 
+    /** The same rule as the server address: `https://`, plain `http://` only for a loopback address (the token travels along). */
     private fun validateUrl(value: String): String? =
-        if (value.isBlank() || Regex("^https?://[^\\s/]+.*").matches(value.trim())) null else SecretsBundle.message("auth.bws.option.url.invalid")
+        if (value.isBlank() || SecretConnection.normalizeBaseUrl(value) != null) null else SecretsBundle.message("auth.bws.option.url.invalid")
 
     /**
      * The identity and API addresses of [connection]: its identity / API URL options when set, else those of its base URL
      * (the US and EU clouds have their own hosts; a self-hosted server serves `<base>/identity` and `<base>/api`).
+     *
+     * An option saved before the URL rule existed (`http://` to another host) is kept as it is here, so it still identifies the
+     * connection, and is refused when used: [BitwardenApi.send] sends nothing to such an address.
      */
     fun urls(connection: SecretConnection): BitwardenUrls {
         val base = BitwardenUrls.of(connection.baseUrl)
+        fun option(key: String) = connection.option(key)?.trim()?.takeIf { it.isNotEmpty() }?.let { SecretConnection.normalizeBaseUrl(it) ?: it.trimEnd('/') }
         return BitwardenUrls(
             base.webVault,
-            connection.option(OPTION_IDENTITY_URL)?.trim()?.takeIf { it.isNotEmpty() }?.trimEnd('/') ?: base.identity,
-            connection.option(OPTION_API_URL)?.trim()?.takeIf { it.isNotEmpty() }?.trimEnd('/') ?: base.api,
+            option(OPTION_IDENTITY_URL) ?: base.identity,
+            option(OPTION_API_URL) ?: base.api,
         )
     }
 }

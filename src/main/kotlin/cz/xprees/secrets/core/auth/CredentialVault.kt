@@ -20,8 +20,19 @@ object CredentialVault {
     /** The session (tokens) of a connection. */
     const val SLOT_SESSION = "session"
 
+    /**
+     * Set by Sign Out on connections whose stored secret could sign in again by itself (Vault token / AppRole / userpass /
+     * LDAP, Infisical machine identity): while it is set the connection counts as signed out and nothing signs in in the
+     * background. Only an explicit Sign In clears it; the stored secret stays, so signing in again needs no retyping.
+     */
+    const val SLOT_SIGNED_OUT = "signed-out"
+
     /** A secret option of an auth method (OAuth client secret, machine identity client secret, …). */
     fun secretOptionSlot(key: String) = "option.$key"
+
+    fun isSignedOut(connectionId: String): Boolean = get(connectionId, SLOT_SIGNED_OUT) != null
+
+    fun setSignedOut(connectionId: String, signedOut: Boolean) = set(connectionId, SLOT_SIGNED_OUT, if (signedOut) "true" else null)
 
     private fun attributes(connectionId: String, slot: String) =
         CredentialAttributes(generateServiceName(SUBSYSTEM, "$connectionId/$slot"))
@@ -38,6 +49,7 @@ object CredentialVault {
     /** Forgets everything stored for a connection (when it is deleted). */
     fun removeAll(connectionId: String, secretOptionKeys: Collection<String>) {
         remove(connectionId, SLOT_SESSION)
+        remove(connectionId, SLOT_SIGNED_OUT)
         secretOptionKeys.forEach { remove(connectionId, secretOptionSlot(it)) }
     }
 }

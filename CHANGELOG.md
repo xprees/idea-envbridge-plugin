@@ -286,6 +286,26 @@
 
 ### Fixed
 
+- **Security: Sign Out sticks, and other hardening of sign-in, command-line tools and secret hand-offs.**
+  - **Sign Out** of a Vault / OpenBao connection (token, AppRole, userpass, LDAP) or an Infisical machine identity no longer
+    signs in again on the next background use with the stored secret (AppRole even minted a new token right after revoking the
+    old one). The connection now stays signed out, in the tool window too, until you click *Sign In*; the stored secret is kept,
+    so you don't have to type it again. Values a read fetched while you signed out are no longer put back into the cache
+  - The **Bitwarden Secrets Manager** *Identity URL* and *API URL* options now need `https://` (plain `http://` only for
+    `localhost`), like the server address; an address saved earlier is refused when used, so the access token is never sent over
+    plain HTTP to another host
+  - **`bw`, `op` and `aws`** are looked up only in absolute PATH entries (never a relative one, which resolved against the
+    project when the IDE was started with `idea .`, nor a project's `node_modules/.bin`), a configured path must be absolute, and
+    they run in a directory of EnvBridge's own instead of the IDE's working directory, as Wrangler already did
+  - The **Infisical browser sign-in** shows the account the instance tells for the received token, not the email the
+    (unauthenticated) callback request claims
+  - **Console masking** now also masks each line of a multi-line value (a PEM key printed line by line) and a value's
+    JSON-escaped and URL-encoded forms, and is in place before the process starts, so its first output is masked too. It remains
+    best effort, as the README now says: a value split across output chunks, other encodings and saved console logs aren't caught
+  - ***New Terminal Tab with Secrets*** hands the values only to a tab of the same project (another open project's new terminal
+    could take them), withdraws them when the tab can't be opened or after 30 seconds, and reports success once the tab took them
+  - **Copied secrets** are now also removed from the IDE's clipboard history (*Paste from History*) when the clipboard is
+    cleared; clipboard managers and the OS's clipboard history may still keep a copy (documented)
 - **Security: plain database passwords are no longer saved to `.idea/dataSources.xml`.** The *EnvBridge secrets* data source
   authentication said it accepted "a plain value" and saved only references, but it saved whatever was typed in the password
   field, and the IDE writes that into the shared `.idea/dataSources.xml` that projects commit. The password must now be a

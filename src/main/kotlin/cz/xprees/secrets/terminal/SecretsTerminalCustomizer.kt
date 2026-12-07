@@ -31,8 +31,8 @@ class SecretsTerminalCustomizer : ShellExecOptionsCustomizer {
          * automatic, so that is said nowhere but the debug log. A failure is reported and the tab gets nothing.
          */
         fun environmentForNewTab(project: Project): Map<String, String> {
-            // Taken in any case, so an offer can't wait for a later tab
-            val offered = TerminalSecretsHandoff.take()
+            // Only this project's offer (another project's shell never gets it); taken in any case, so it can't wait for a later tab
+            val offered = TerminalSecretsHandoff.take(project)
             if (!ProjectTrust.allowsBackground(project, "terminal secrets")) return emptyMap()
             if (offered != null) return offered
             val state = ProjectSecretsSettings.getInstance(project).state

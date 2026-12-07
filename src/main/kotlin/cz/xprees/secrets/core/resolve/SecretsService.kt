@@ -23,6 +23,7 @@ import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.provider.SecretsClient
 import cz.xprees.secrets.core.settings.SecretsAppSettings
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Entry point for reading secrets, with the memory-only cache used by browsing and editor features. Launches pass
@@ -34,6 +35,26 @@ class SecretsService {
 
     private val secretCache = ConcurrentHashMap<Pair<String, SecretScope>, Cached<List<SecretEntry>>>()
     private val projectCache = ConcurrentHashMap<String, Cached<List<ProviderProject>>>()
+
+    /**
+     * Bumped by [invalidate] (per connection, or all at once): a read that started before an invalidation (a Sign Out) must
+     * not put what it fetched back into the cache afterwards.
+     */
+    private val generations = ConcurrentHashMap<String, AtomicLong>()
+    private val allGeneration = AtomicLong()
+
+    private fun generation(connectionId: String): Pair<Long, Long> =
+        allGeneration.get() to generations.computeIfAbsent(connectionId) { AtomicLong() }.get()
+
+    /**
+     * Caches [value] under [key] unless [connectionId] was invalidated since [generation] was taken. Checked again after the
+     * write, so an invalidation racing with it removes the entry rather than leaving it behind.
+     */
+    private fun <K : Any, V : Any> cacheIfCurrent(cache: ConcurrentHashMap<K, V>, key: K, value: V, connectionId: String, generation: Pair<Long, Long>) {
+        if (generation(connectionId) != generation) return
+        cache[key] = value
+        if (generation(connectionId) != generation) cache.remove(key, value)
+    }
 
     fun provider(connection: SecretConnection): SecretProvider = SecretProvider.byId(connection.providerId)
         ?: throw SecretProviderException(SecretProviderException.Kind.CONFIGURATION, "Unknown provider '${connection.providerId}'")
@@ -47,7 +68,8 @@ class SecretsService {
     fun secrets(connection: SecretConnection, scope: SecretScope, fresh: Boolean = false, maxAgeMs: Long? = null): List<SecretEntry> {
         val key = connection.id to scope
         if (!fresh) secretCache[key]?.takeIf { isFresh(it.at, maxAgeMs) }?.let { return it.value }
-        return client(connection).listSecrets(scope, fresh).also { secretCache[key] = Cached(it, now()) }
+        val generation = generation(connection.id)
+        return client(connection).listSecrets(scope, fresh).also { cacheIfCurrent(secretCache, key, Cached(it, now()), connection.id, generation) }
     }
 
     /**
@@ -63,7 +85,8 @@ class SecretsService {
     /** The connection's projects, cached like [secrets]. */
     fun projects(connection: SecretConnection, fresh: Boolean = false, maxAgeMs: Long? = null): List<ProviderProject> {
         if (!fresh) projectCache[connection.id]?.takeIf { isFresh(it.at, maxAgeMs) }?.let { return it.value }
-        return client(connection).listProjects().also { projectCache[connection.id] = Cached(it, now()) }
+        val generation = generation(connection.id)
+        return client(connection).listProjects().also { cacheIfCurrent(projectCache, connection.id, Cached(it, now()), connection.id, generation) }
     }
 
     fun folders(connection: SecretConnection, scope: SecretScope): List<SecretFolder> = client(connection).listFolders(scope)
@@ -238,6 +261,8 @@ class SecretsService {
 
     /** Forgets cached values of one connection (after sign-in/out) or of all. */
     fun invalidate(connectionId: String? = null) {
+        // First, so a read in flight sees the change before or after its write (see cacheIfCurrent)
+        if (connectionId == null) allGeneration.incrementAndGet() else generations.computeIfAbsent(connectionId) { AtomicLong() }.incrementAndGet()
         if (connectionId == null) {
             secretCache.clear()
             projectCache.clear()

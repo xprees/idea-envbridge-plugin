@@ -144,10 +144,16 @@ Hardening of the browser sign-in callback, which the CLI contract leaves open:
 - accepts only `POST` with `Content-Type: application/json`. That forces a CORS preflight, which is answered only for the
   configured instance's origin, and the `Origin` header must equal it;
 - the received token is checked against the configured instance before anything is stored;
+- the account shown is the one the instance tells for that token (`GET /api/v1/user`, else the token's own `email` claim), never
+  the `email` of the request body: anyone who can reach the loopback port (another OS user on a shared host) can send a body,
+  and the CLI contract has no nonce to tell them apart. On a shared host, OAuth (`state` + PKCE) is the safer method;
 - the refresh token is kept, sessions are renewed and failures lead to a new sign-in (no silent fallbacks).
 
-Sign-out deletes the credentials, clears the caches and, for browser sessions, revokes the session on the server where
-possible.
+Sign-out deletes the session, clears the caches (`SecretsService.invalidate` also bumps the connection's cache generation, so a
+read still in flight doesn't put its values back) and, for browser sessions, revokes the session on the server where possible. A
+machine identity's client secret stays in the password storage, so *Sign In* needs no retyping, but Sign Out persists a
+per-connection "signed out" marker (`CredentialVault.SLOT_SIGNED_OUT`): while it is set the connection reports no credentials
+(the tool window shows it signed out) and nothing signs in in the background. Only an explicit *Sign In* clears it.
 
 ## Project binding
 
@@ -351,7 +357,11 @@ edit, so the values are the current ones.
 
 - Tree: connections › projects › environments › folders › secrets (imported and personal-override secrets are marked), with speed
   search. Keys and comments are visible, values masked.
-- *Reveal* hides the value again after a few seconds. *Copy value* clears the clipboard after 30 s if it still holds the secret.
+- *Reveal* hides the value again after a few seconds. *Copy value* clears the clipboard after 30 s if it still holds the secret,
+  and removes the value from the IDE's clipboard history (*Paste from History*; `CopyPasteManagerEx.removeContent`), which copies
+  in whatever it finds on the system clipboard. Clipboard managers and the OS's own history (Windows' Win+V, …) may still keep a
+  copy: Java's AWT clipboard can't set their "concealed" hints (`ExcludeClipboardContentFromMonitorProcessing`,
+  `org.nspasteboard.ConcealedType`, `x-kde-passwordManagerHint`).
   *Copy reference* gives `infisical://…`, *Copy as KEY=…*, and *Open in dashboard*.
 - *Run configuration preview* (dry run): pick a run configuration and see the final variables it would receive and where each
   comes from (explicit, reference, scope), values masked.
@@ -490,7 +500,11 @@ Kotlin, JavaScript/TypeScript, Python, Go, YAML, Properties, XML, Shell, `.env`,
   the scan calls `ProgressManager.checkCanceled()` per line, since it runs in read actions on text a repository chooses.
 - Masked inlay hints (`Infisical · dev · ••••`) and hover with comment, environments that define the key, *Reveal* and *Copy*.
 - Inspection: referenced variable missing from the bound environment (quick fixes: switch environment, open dashboard).
-- Console masking: injected values are replaced by `••••` in the Run and Debug consoles.
+- Console masking (best effort): injected values are replaced by `••••` in the Run and Debug consoles, registered in
+  `processStarting` (before `startNotify()`, so the first output is covered). Each line of a multi-line value (a PEM key; at least
+  4 characters) and the value's JSON-escaped and URL-encoded forms are masked too. A console filter sees one output chunk at a
+  time, so masking can't catch a value split across chunks, other encodings (base64, hex, …) or console output already saved to
+  a file; the program printing its own secret is the root cause.
 - Status bar widget: bound project and environment, with a quick switcher. Environments matching the *prod guard* pattern
   (default `prod*`) are shown in red and ask for confirmation before a launch. The pattern is matched against the whole name and
   against each token of it (split on `- _ . : /`), so `api-production` and `worker:api-prod` match `prod*`; a token is matched
@@ -1057,8 +1071,12 @@ are renewed before they expire; otherwise the user signs in again (the launch fa
 - The OIDC listener binds `127.0.0.1` (never all interfaces) while the redirect URI says `localhost`, as the Vault CLI's does;
   browsers fall back from `::1` to `127.0.0.1`. The callback must carry the `state` from `auth_url`, and a `client_nonce` ties the
   callback to this IDE's request.
-- A token connection's token (or the CLI's `~/.vault-token`) is the user's own: sign-out forgets it but never revokes it. Tokens
-  from OIDC, AppRole, userpass and LDAP are revoked on sign-out.
+- A token connection's token (or the CLI's `~/.vault-token`) is the user's own: sign-out forgets the session but never revokes it.
+  Tokens from OIDC, AppRole, userpass and LDAP are revoked on sign-out.
+- Sign-out sticks: the stored token, AppRole secret ID or password stays in the password storage (so *Sign In* needs no
+  retyping), but a per-connection "signed out" marker (`CredentialVault.SLOT_SIGNED_OUT`) makes `hasCredentials()` false and
+  stops every background re-login (`renewLocked`) until an explicit *Sign In* clears it. Without it, AppRole would mint a new
+  token right after `revoke-self`.
 - **Writes**: a write changes one field of a KV v2 secret. The client reads the secret (`GET data/<path>`, fields as JSON and
   `metadata.version`), changes the field and writes the whole secret as a new version with `options.cas` = the version read
   (0 for a new secret), so a concurrent change fails with "check-and-set parameter did not match" instead of being lost, and
@@ -1356,10 +1374,11 @@ The CLI methods don't use the connection's base URL. A small generic SPI additio
 lets the connection dialog hide the address for them and lists not show it; a valid URL is still saved (the previous one, else
 the provider's first preset, `http://localhost:8080`, the usual local Connect address) so switching the method later works.
 
-Finding `op`: the connection's path if set (an error if it doesn't exist; no fallback to another binary), else `PATH`, then the
-usual install locations (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/snap/bin`, `~/.local/bin`; on Windows WinGet's
+Finding `op`: the connection's path if set (it must be absolute; an error if it doesn't exist; no fallback to another binary), else
+the absolute entries of `PATH` (never relative ones, which resolve against the IDE's working directory, nor `node_modules/.bin`:
+`CliLookup`), then the usual install locations (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/snap/bin`, `~/.local/bin`; on Windows WinGet's
 links and `Program Files\1Password CLI`), because an IDE started from the Dock or Start menu may lack the shell's `PATH`. Not
-found: CONFIGURATION with an install hint.
+found: CONFIGURATION with an install hint. `op` runs in the user's home directory, never the IDE's (possibly project) directory.
 
 Process handling: `ProcessBuilder`, stdin closed at once (`op` must never wait for a password), stdout and stderr drained on
 their own threads with size caps, polling for cancellation (progress indicator, sign-in interaction), timeouts of 120 s for the
@@ -1729,8 +1748,9 @@ those above; only where the decrypted vault comes from differs. Verified with `@
   computes URI checksums, sends the revision date it synced (a stale copy is refused: "out of date" → CONFIGURATION), and keeps the
   password history itself, also for replaced or removed hidden fields (`name: value`, as the Bitwarden apps do), so the CLI edit
   adds no history entries.
-- **Found**: the connection's path, else `bw` / `bw.exe` / `bw.cmd` on PATH and in npm's, Homebrew's, snap's, Chocolatey's,
-  Scoop's and winget's locations; missing → CONFIGURATION with an install hint.
+- **Found**: the connection's path (absolute), else `bw` / `bw.exe` / `bw.cmd` in PATH's absolute entries (never relative ones nor
+  `node_modules/.bin`: `CliLookup`) and in npm's, Homebrew's, snap's, Chocolatey's, Scoop's and winget's locations; missing →
+  CONFIGURATION with an install hint. `bw` runs in its own data directory, never the IDE's (possibly project) directory.
 - **Observed**: `bw` 2026.11.1 refuses plain `http://` servers, even on loopback ("Insecure URL not allowed"), and raises an
   account's PBKDF2 iterations below 600,000 when it signs in (`POST /api/accounts/kdf`), which invalidates the session it just
   made (`--raw` then prints `undefined`; a second login works). The integration tests therefore run `bw` against a second
@@ -2158,8 +2178,8 @@ for loopback.
 region. Profile and environment connections store a "signed in" marker in the session slot (as the 1Password app method does),
 so background features (the keys index) don't run the AWS CLI for a connection nobody signed in to; sign-out removes it and the
 in-memory credentials. An `aws` CLI failure that says the SSO session expired or the token is invalid is AUTH_REQUIRED with "run
-`aws sso login --profile <name>`"; a missing CLI is CONFIGURATION with an install hint. The CLI is found like `op`: PATH, then the
-usual install locations. Variables that would make it use other credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`aws sso login --profile <name>`"; a missing CLI is CONFIGURATION with an install hint. The CLI is found like `op`: PATH's absolute entries, then the
+usual install locations; it runs in the user's home directory. Variables that would make it use other credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
 `AWS_SESSION_TOKEN`, `AWS_PROFILE`) are removed from its environment.
 
 Setup links: the IAM console's *Security credentials* page (`https://console.aws.amazon.com/iam/home#/security_credentials`)
@@ -2429,7 +2449,9 @@ so it reads as what it is, and it keeps every scheme one provider.
   SDK does. Limits checked before sending: key 1–500 characters, value 1–25,000.
 - **Addresses**: US cloud `identity.bitwarden.com` / `api.bitwarden.com`, EU `identity.bitwarden.eu` / `api.bitwarden.eu`,
   self-hosted `<base>/identity` / `<base>/api` (`BitwardenUrls.of`); the *Identity URL* / *API URL* options override either
-  (`BwsAuthMethods.urls`).
+  (`BwsAuthMethods.urls`). They follow the base URL's rule (`SecretConnection.normalizeBaseUrl`: `https://`, plain `http://` only
+  for loopback), checked in the connection dialog and again before every request (`BitwardenApi.send`), so an address saved
+  before the rule sends nothing, not even the access token's client secret.
 
 ### Sign-in and session
 
@@ -2917,8 +2939,12 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
 | Malicious repository redirects credentials (`domain` in `.infisical.yaml`) | Unknown instances need explicit trust; tokens are only sent to their own connection's base URL. |
 | Login CSRF / forged callback on the loopback port | JSON-only POST (forces preflight), strict `Origin` check, single-use short-lived server, token validated against the instance; `state` + PKCE for OAuth. |
 | Secrets in logs | Values never logged; `SecretValue.toString()` is masked; HTTP errors are logged without bodies. |
-| Secrets on screen or in clipboard | Masked by default, auto-hide on reveal, clipboard auto-clear, console masking (M3). |
-| Plaintext transport | `https://` required, except loopback. The IDE's proxy and certificate settings apply (self-hosted CAs). |
+| Secrets on screen or in clipboard | Masked by default, auto-hide on reveal, clipboard auto-clear (also from the IDE's clipboard history; OS clipboard managers aren't covered, see the tool window), console masking (M3). Console masking is best effort: values are registered before the process starts, multi-line values line by line, JSON-escaped and URL-encoded forms too, but a value split across output chunks, other encodings and saved console logs are not caught. |
+| Plaintext transport | `https://` required, except loopback, for base URLs and for address options such as Bitwarden Secrets Manager's *Identity URL* / *API URL* (checked when entered and again before each request). The IDE's proxy and certificate settings apply (self-hosted CAs). |
+| A repository choosing the CLI that gets credentials (`bw`, `op`, `aws`) | Only absolute PATH entries are searched (a relative one resolves against the IDE's working directory, the project after `idea .`), never a `node_modules/.bin` entry, and a configured path must be absolute; the tools run in a working directory of EnvBridge's own (`bw`: its data directory; `op`, `aws`: the user's home), never the project. |
+| Sign Out undone in the background | A per-connection "signed out" marker (Vault token / AppRole / userpass / LDAP, Infisical machine identity) keeps a stored secret from signing in again until an explicit Sign In; values a read fetched while the connection was signed out are not cached (per-connection cache generation). |
+| Another open project's terminal taking *New Terminal Tab with Secrets* values | The offer is keyed by the project and a one-time token, taken once by that project's next tab, withdrawn when the tab can't be opened or after 30 s; success is reported only once the tab's shell took it. |
+| Forged browser sign-in callback naming another account | The account shown comes from the instance for the accepted token (`/api/v1/user`), never from the unauthenticated callback body; on shared hosts OAuth is recommended. |
 | Accidental production use | Prod guard (M3) for launches and for creating secrets in production-like environments; no edits or deletes. |
 | Bitwarden master password or vault key exposed | The master password is asked for in a password dialog, handled as a char array, wiped after derivation and never stored; only the decrypted user key and tokens are kept, in PasswordSafe (as Bitwarden's "stay unlocked"), and removed on Sign Out; the decrypted vault lives in memory only. KDF parameters from the server are bounded. |
 | Bitwarden Secrets Manager access token or organization key exposed | The access token lives in PasswordSafe only; only its ID and client secret are sent (to the identity server), its encryption key never leaves the IDE; parse errors never repeat it. The session (JWT and decrypted organization key) is in PasswordSafe, decrypted secrets in memory only; Sign Out removes all of it. |

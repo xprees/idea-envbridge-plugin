@@ -37,7 +37,7 @@ handed to the process in memory. Nothing is written to disk.</p>
   <li><b>Environments at a glance</b>: the bound environment in the status bar with a switcher, <i>Run with Infisical
       Environment…</i> to run a configuration once against another environment, a <b>prod guard</b> that asks before secrets from
       production-like environments reach a process, and a key-by-key <b>comparison</b> of two environments</li>
-  <li>Injected values are <b>masked in Run and Debug consoles</b>; <b>local overrides</b> (kept in the IDE's password storage)
+  <li>Injected values are <b>masked in Run and Debug consoles</b> (best effort); <b>local overrides</b> (kept in the IDE's password storage)
       replace a secret for you only</li>
   <li><b>Rider / .NET</b>: <i>.NET Project</i> and <i>.NET Executable</i> run configurations, ASP.NET Core included; in
       <code>appsettings*.json</code> the settings an Infisical secret overrides (<code>ConnectionStrings:Default</code> ⇄
@@ -261,7 +261,7 @@ functions that read it (`infisical("OLD")` → `infisical("NEW")`).
 | Status bar | `Infisical: dev`, click to switch. Production-like environments show a warning icon |
 | *Run › Run with Secrets Environment…* | Runs the selected configuration once against another environment |
 | Prod guard | Asks before a launch or terminal uses secrets from production environments, and before secrets there are created or changed. Production is whatever matches the name pattern `prod*, production*, prd*, live*` (*General*; `prd` is Doppler's production config) plus the project's own picks (*This Project › Production environments*, e.g. `main, eu-live`); the project's list adds to the pattern, never replaces it. *Ask before secrets from production environments are used or changed* turns the prompt off; production stays marked |
-| Console masking | Values handed to a running process are replaced by `••••••` in its Run / Debug console (values of at least 4 characters) |
+| Console masking | Best effort: values handed to a running process are replaced by `••••••` in its Run / Debug console from its first line of output (values of at least 4 characters). Each line of a multi-line value (a PEM key) and the JSON-escaped and URL-encoded forms of a value are masked too. Not caught: a value split across output chunks, other encodings (base64, hex, …) and console output saved to a file. Don't rely on it to keep a program from printing its secrets |
 | Local overrides | Your own value for a secret, for this project on this computer, kept in the IDE's password storage |
 | `appsettings*.json` | Settings an Infisical secret overrides at run time get a key icon and tooltip; the inspection *Plaintext secret in appsettings* reports values Infisical provides (quick fix: clear the value) |
 | Bound project only | With a project bound (and *Only use the bound project*, default on), the tool window shows only that project and references to other projects or connections are refused |
@@ -526,7 +526,8 @@ an organization's secrets, grouped in **projects**, read by **machine accounts**
 environment (`default`): Secrets Manager has no environments (teams usually keep a project per environment, `Backend prod`,
 `Backend dev`, and bind the one they work with). A project's secrets are its keys; there are no folders. Presets:
 **Bitwarden cloud (US)** `https://vault.bitwarden.com` and **(EU)** `https://vault.bitwarden.eu`; for a self-hosted server enter
-its address (identity and API under `/identity` and `/api`), or set the **Identity URL** and **API URL** options.
+its address (identity and API under `/identity` and `/api`), or set the **Identity URL** and **API URL** options (`https://`;
+plain `http://` only for `localhost`).
 
 | Reference | Means |
 |---|---|
@@ -764,13 +765,25 @@ The API address is `https://api.cloudflare.com/client/v4`. Planned next: signing
   files hold IDs and URLs only.
 - **Secret values** never touch the disk: they are fetched for each launch, put into an in-memory copy of the run configuration
   (the configuration itself is never changed, so nothing reaches `workspace.xml`) and cached in memory only, for browsing (5
-  minutes by default, cleared on sign-out). They are not logged.
+  minutes by default, cleared on sign-out; a read still in flight at sign-out doesn't put its values back). They are not logged.
+- **Sign Out** sticks: for Vault / OpenBao (token, AppRole, userpass, LDAP) and Infisical machine identities, whose stored secret
+  could sign in again on its own, the secret stays in the password storage (so *Sign In* needs no retyping), but nothing signs in
+  again, in the background or otherwise, until you click *Sign In*.
+- **Clipboard**: copied values are cleared after the configured delay, from the clipboard and from the IDE's clipboard history
+  (*Paste from History*). Clipboard managers and the operating system's own clipboard history (Windows' Win+V, …) may keep a copy:
+  Java can't mark the value as concealed for them.
+- **Command-line tools** (`bw`, `op`, `aws`, `wrangler`): looked up only in absolute PATH entries (never relative ones nor a
+  project's `node_modules/.bin`) or at a configured absolute path, and run in a directory of EnvBridge's own, never the project.
+- ***New Terminal Tab with Secrets***: the values go only to the next terminal tab of the same project, within 30 seconds; if
+  the tab can't be opened they are dropped.
 - **Instances**: `https://` is required (plain `http://` only for `localhost`). Requests don't follow redirects, so a token can't
   be redirected to another host. A `domain` in a project file only *selects* among the connections you created; it never makes the
   plugin send credentials to a new server.
 - **Browser sign-in callback**: bound to `127.0.0.1` only, single use, short-lived. It accepts only a JSON `POST` from the
   instance's own origin (checked on the CORS preflight and on the request) and a loopback `Host` (DNS-rebinding protection). The
-  token is validated against the instance before it is stored. OAuth uses PKCE (S256) and `state`.
+  token is validated against the instance before it is stored, and the account shown is the one the instance tells for it. The
+  Infisical CLI's callback carries no secret of its own, so another user of a shared computer could race in their own session:
+  there, prefer OAuth, which uses PKCE (S256) and `state`.
 - **1Password CLI**: `op` is run as a child process with `--format json` and no input. A service account token reaches it only
   through its environment (`OP_SERVICE_ACCOUNT_TOKEN`), never through its command line, which other processes can read;
   inherited `OP_SESSION_*`, `OP_CONNECT_*` and `OP_SERVICE_ACCOUNT_TOKEN` variables are removed first. Its output is not logged;

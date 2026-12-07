@@ -56,7 +56,7 @@ class TrustedProjectGatePlatformTest : BasePlatformTestCase() {
     override fun tearDown() {
         try {
             TrustedProjects.setProjectTrusted(project, true)
-            TerminalSecretsHandoff.take()
+            TerminalSecretsHandoff.take(project)
             LegacyProjectSecretsSettings.getInstance(project).clear()
             ProjectSecretsSettings.getInstance(project).loadState(ProjectSecretsSettings.ProjectState().apply { legacyImported = true })
             CredentialVault.removeAll(connection.id, listOf(InfisicalAuthMethods.OPTION_CLIENT_SECRET))
@@ -84,9 +84,9 @@ class TrustedProjectGatePlatformTest : BasePlatformTestCase() {
         // The terminal: what SecretsTerminalCustomizer hands the shell (MutableShellExecOptions is sealed, so its resolution is tested)
         assertThat(SecretsTerminalCustomizer.environmentForNewTab(project)).isEmpty()
         // An offer of "New Terminal Tab with Secrets" made earlier isn't handed to an untrusted project's tab, and is gone after
-        TerminalSecretsHandoff.offer(mapOf("OFFERED" to "v"))
+        TerminalSecretsHandoff.offer(project, mapOf("OFFERED" to "v"))
         assertThat(SecretsTerminalCustomizer.environmentForNewTab(project)).isEmpty()
-        assertThat(TerminalSecretsHandoff.take()).isNull()
+        assertThat(TerminalSecretsHandoff.take(project)).isNull()
 
         // A launch (SecretsProgramRunner, the run-configuration patchers and Docker all resolve through LaunchSecretResolver)
         val resolver = LaunchSecretResolver.getInstance(project)
@@ -105,7 +105,7 @@ class TrustedProjectGatePlatformTest : BasePlatformTestCase() {
         assertThat(ProjectTrust.isTrusted(project)).isTrue()
         assertThat(SecretsTerminalCustomizer.environmentForNewTab(project))
             .containsEntry("NORMAL", "dev-key").containsKey("X;touch /tmp/envbridge-pwned;Y")
-        TerminalSecretsHandoff.offer(mapOf("OFFERED" to "v"))
+        TerminalSecretsHandoff.offer(project, mapOf("OFFERED" to "v"))
         assertThat(SecretsTerminalCustomizer.environmentForNewTab(project)).containsExactlyEntriesOf(mapOf("OFFERED" to "v"))
 
         val resolver = LaunchSecretResolver.getInstance(project)

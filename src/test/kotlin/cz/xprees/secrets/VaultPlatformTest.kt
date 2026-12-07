@@ -173,6 +173,33 @@ class VaultPlatformTest : BasePlatformTestCase() {
             .extracting { (it as SecretProviderException).kind }.isEqualTo(Kind.AUTH_REQUIRED)
     }
 
+    // ENV-12: Sign Out sticks, also for methods whose stored secret could sign in again by itself; Sign In needs no retyping
+    fun `test after Sign Out nothing signs in again until Sign In, and the stored secret is kept`() {
+        mock.staticTokens["hvs.static"] = "token-user"
+        val connections = listOf(
+            appRole(),
+            connection(VaultAuthMethods.USERPASS, mapOf(VaultAuthMethods.OPTION_USERNAME to mock.username), mapOf(VaultAuthMethods.OPTION_PASSWORD to mock.password)),
+            connection(VaultAuthMethods.LDAP, mapOf(VaultAuthMethods.OPTION_USERNAME to mock.username), mapOf(VaultAuthMethods.OPTION_PASSWORD to mock.password)),
+            connection(VaultAuthMethods.TOKEN, secrets = mapOf(VaultAuthMethods.OPTION_TOKEN to "hvs.static")),
+        )
+        for (connection in connections) {
+            client(connection).signIn(Interaction())
+            client(connection).signOut()
+            assertThat(client(connection).hasCredentials()).describedAs(connection.authMethodId).isFalse()
+            val before = mock.requests.size
+            assertThatThrownBy { client(connection).listProjects() }
+                .isInstanceOf(SecretProviderException::class.java)
+                .extracting { (it as SecretProviderException).kind }.isEqualTo(Kind.AUTH_REQUIRED)
+            // no login, no lookup with the stored secret: nothing was sent at all
+            assertThat(mock.requests.drop(before)).describedAs(connection.authMethodId).isEmpty()
+
+            // the stored secret was kept: Sign In works without retyping it, and clears the mark
+            client(connection).signIn(Interaction())
+            assertThat(client(connection).hasCredentials()).isTrue()
+            assertThat(client(connection).listProjects().map { it.id }).contains("secret")
+        }
+    }
+
     fun `test userpass and LDAP sign in with the stored password`() {
         for (method in listOf(VaultAuthMethods.USERPASS, VaultAuthMethods.LDAP)) {
             val connection = connection(

@@ -198,8 +198,53 @@ class DotEnvPlatformTest : BasePlatformTestCase() {
     }
 
     fun `test the terminal handoff is taken once`() {
-        TerminalSecretsHandoff.offer(mapOf("A" to "1"))
-        assertThat(TerminalSecretsHandoff.take()).containsEntry("A", "1")
-        assertThat(TerminalSecretsHandoff.take()).isNull()
+        TerminalSecretsHandoff.offer(project, mapOf("A" to "1"))
+        assertThat(TerminalSecretsHandoff.take(project)).containsEntry("A", "1")
+        assertThat(TerminalSecretsHandoff.take(project)).isNull()
+    }
+
+    /** A stand-in for a second open project: only its identity matters to the handoff. */
+    private fun otherProject(): com.intellij.openapi.project.Project = java.lang.reflect.Proxy.newProxyInstance(
+        javaClass.classLoader,
+        arrayOf(com.intellij.openapi.project.Project::class.java),
+    ) { proxy, method, args ->
+        when (method.name) {
+            "equals" -> proxy === args?.get(0)
+            "hashCode" -> System.identityHashCode(proxy)
+            "toString" -> "other project"
+            "isDisposed" -> false
+            else -> throw UnsupportedOperationException(method.name)
+        }
+    } as com.intellij.openapi.project.Project
+
+    // ENV-20: the offer belongs to the project it was made for, and is withdrawn on expiry or when its tab failed
+    fun `test the terminal handoff goes only to the project it was made for, and is withdrawn on expiry or failure`() {
+        val other = otherProject()
+        var taken = 0
+        TerminalSecretsHandoff.offer(other, mapOf("SECRET" to "a"), onTaken = { taken++ })
+        try {
+            // a shell starting in this project's terminal doesn't get the other project's secrets, nor consume them
+            assertThat(TerminalSecretsHandoff.take(project)).isNull()
+            assertThat(cz.xprees.secrets.terminal.SecretsTerminalCustomizer.environmentForNewTab(project)).doesNotContainKey("SECRET")
+            assertThat(TerminalSecretsHandoff.take(other)).containsEntry("SECRET", "a")
+            assertThat(taken).isEqualTo(1)
+
+            // a failed tab withdraws its own offer only: an older token never removes a newer offer
+            val old = TerminalSecretsHandoff.offer(project, mapOf("A" to "1"))
+            val current = TerminalSecretsHandoff.offer(project, mapOf("A" to "2"))
+            assertThat(TerminalSecretsHandoff.withdraw(project, old)).isFalse()
+            assertThat(TerminalSecretsHandoff.withdraw(project, current)).isTrue()
+            assertThat(TerminalSecretsHandoff.take(project)).isNull()
+
+            // an offer no tab takes expires: it is cleared, and the action is told (it reports the failure)
+            TerminalSecretsHandoff.ttlMs = 50
+            val expired = java.util.concurrent.CountDownLatch(1)
+            TerminalSecretsHandoff.offer(project, mapOf("A" to "3"), onExpired = { expired.countDown() })
+            assertThat(expired.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+            assertThat(TerminalSecretsHandoff.take(project)).isNull()
+        } finally {
+            TerminalSecretsHandoff.ttlMs = 30_000L
+            TerminalSecretsHandoff.clear()
+        }
     }
 }

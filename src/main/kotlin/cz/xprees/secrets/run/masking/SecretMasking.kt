@@ -14,12 +14,18 @@ import com.intellij.openapi.util.Pair
 import cz.xprees.secrets.core.model.SecretValue
 import cz.xprees.secrets.core.settings.SecretsAppSettings
 import cz.xprees.secrets.run.SecretsProgramRunner
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The secret values handed to processes that are still running in this project. Run and Debug consoles replace them with
  * a mask while their process runs. Values shorter than [MIN_LENGTH] are not masked (they would hide ordinary output such as
  * `true` or `8080`).
+ *
+ * Masking is best effort: a console filter sees one output chunk at a time, so it can't catch a value split across chunks,
+ * a value printed in an encoding [variants] doesn't cover (base64, hex, ...), or a console log already saved to a file. Each
+ * line of a multi-line value (a PEM key) is masked on its own, and so are the JSON-escaped and URL-encoded forms of a value.
  */
 @Service(Service.Level.PROJECT)
 class SecretMaskingService {
@@ -29,7 +35,7 @@ class SecretMaskingService {
     private val ownLines = ConcurrentHashMap<ProcessHandler, Set<String>>()
 
     fun register(handler: ProcessHandler, values: Set<String>) {
-        val maskable = values.filter { it.length >= MIN_LENGTH }.toSet()
+        val maskable = values.filter { it.length >= MIN_LENGTH }.flatMap(::variants).filter { it.length >= MIN_LENGTH }.toSet()
         if (maskable.isNotEmpty()) active[handler] = maskable
     }
 
@@ -96,13 +102,48 @@ class SecretMaskingService {
         private val LINE_BREAK = Regex("(?<=\n)")
 
         fun getInstance(project: Project): SecretMaskingService = project.service()
+
+        /**
+         * The forms of [value] a console may show: the value itself, each line of a multi-line value (a console gets output
+         * line by line, so a whole PEM key never arrives in one chunk), and its JSON-escaped and URL-encoded forms. Callers
+         * drop the forms shorter than [MIN_LENGTH]; identical forms collapse in the set.
+         */
+        fun variants(value: String): Set<String> = buildSet {
+            add(value)
+            if (value.contains('\n') || value.contains('\r')) {
+                value.split('\n').map { it.trimEnd('\r') }.filterTo(this) { it.trim().length >= MIN_LENGTH }
+            }
+            add(jsonEscaped(value))
+            val urlEncoded = URLEncoder.encode(value, StandardCharsets.UTF_8)
+            add(urlEncoded)
+            add(urlEncoded.replace("+", "%20"))
+        }
+
+        private fun jsonEscaped(value: String): String = buildString {
+            for (c in value) {
+                when (c) {
+                    '"' -> append("\\\"")
+                    '\\' -> append("\\\\")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> append(c)
+                }
+            }
+        }
     }
 }
 
 /** Tracks the launches this plugin resolved secrets for (their environment carries the values). */
 class SecretMaskingExecutionListener(private val project: Project) : ExecutionListener {
+    /** Fired before `startNotify()`: the values are masked from the process's first line of output on. */
+    override fun processStarting(executorId: String, env: ExecutionEnvironment, handler: ProcessHandler) {
+        env.getUserData(SecretsProgramRunner.SECRET_VALUES)?.let { SecretMaskingService.getInstance(project).register(handler, it) }
+    }
+
     override fun processStarted(executorId: String, env: ExecutionEnvironment, handler: ProcessHandler) {
-        // The summary lets the user see what the process got (and from where) without opening anything; it isn't masked
+        // The summary lets the user see what the process got (and from where) without opening anything; it isn't masked.
+        // The values are already registered (processStarting); registering them again changes nothing
         SecretMaskingService.getInstance(project).started(
             handler,
             env.getUserData(SecretsProgramRunner.SECRET_VALUES),

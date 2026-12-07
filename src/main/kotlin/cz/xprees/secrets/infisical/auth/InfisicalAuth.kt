@@ -23,8 +23,10 @@ class InfisicalAuth(private val connection: SecretConnection, private val api: I
 
     private val lock: Any get() = LOCKS.computeIfAbsent(connection.id) { Any() }
 
+    /** After Sign Out a machine identity counts as signed out (its stored secret stays, see [signOut]) until Sign In. */
     fun hasCredentials(): Boolean = when (connection.authMethodId) {
-        InfisicalAuthMethods.MACHINE_IDENTITY -> secretOption(InfisicalAuthMethods.OPTION_CLIENT_SECRET) != null
+        InfisicalAuthMethods.MACHINE_IDENTITY ->
+            secretOption(InfisicalAuthMethods.OPTION_CLIENT_SECRET) != null && !CredentialVault.isSignedOut(connection.id)
         else -> loadSession() != null
     }
 
@@ -57,6 +59,8 @@ class InfisicalAuth(private val connection: SecretConnection, private val api: I
     }
 
     private fun renewLocked(session: TokenSet?): TokenSet {
+        // Signed out: the stored machine identity secret must not sign in again behind the user's back
+        if (CredentialVault.isSignedOut(connection.id)) throw notSignedIn()
         val renewed = try {
             when (connection.authMethodId) {
                 InfisicalAuthMethods.BROWSER -> api.refreshUserSession(session ?: throw notSignedIn())
@@ -89,12 +93,20 @@ class InfisicalAuth(private val connection: SecretConnection, private val api: I
             InfisicalAuthMethods.MACHINE_IDENTITY -> machineIdentityLogin()
             else -> throw unknownMethod()
         }
-        synchronized(lock) { storeSession(session) }
+        synchronized(lock) {
+            storeSession(session)
+            CredentialVault.setSignedOut(connection.id, false)
+        }
         return session.account ?: connection.name
     }
 
+    /**
+     * Forgets the session and marks the connection signed out ([CredentialVault.SLOT_SIGNED_OUT]): nothing signs in again
+     * until Sign In, also for a machine identity, whose stored client secret is kept so Sign In needs no retyping.
+     */
     fun signOut() {
         val session = synchronized(lock) {
+            CredentialVault.setSignedOut(connection.id, true)
             loadSession().also { CredentialVault.remove(connection.id, CredentialVault.SLOT_SESSION) }
         }
         if (session != null && connection.authMethodId == InfisicalAuthMethods.BROWSER) api.revokeUserSession(session.accessToken)
@@ -116,7 +128,9 @@ class InfisicalAuth(private val connection: SecretConnection, private val api: I
                 accessToken = session.accessToken,
                 refreshToken = session.refreshToken,
                 expiresAt = Jwt.expiresAt(session.accessToken),
-                account = session.email ?: Jwt.stringClaim(session.accessToken, "email"),
+                // The account the instance tells for the token it just accepted, never the callback's unauthenticated `email`
+                // (anyone who can reach the loopback port can send one)
+                account = api.userEmail(session.accessToken) ?: Jwt.stringClaim(session.accessToken, "email"),
                 extra = listOfNotNull(Jwt.stringClaim(session.accessToken, "organizationId")?.let { "organizationId" to it }).toMap(),
             )
         }

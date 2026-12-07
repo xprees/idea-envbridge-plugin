@@ -308,6 +308,20 @@ class InfisicalApi(val http: InfisicalHttp) {
     }
 
     /**
+     * The email of the user [token] belongs to, as the instance tells (`GET /api/v1/user`); null when it doesn't. Best effort:
+     * only shown as the connection's account.
+     */
+    fun userEmail(token: String): String? {
+        val response = try {
+            http.get("/api/v1/user", bearer = token)
+        } catch (_: SecretProviderException) {
+            return null
+        }
+        if (!response.isSuccess) return null
+        return runCatching { response.json().obj().get("user")?.asObjectOrNull()?.string("email") }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    /**
      * Renews a browser (user) session with its refresh token (`POST /api/v1/auth/token`, refresh token in the `jid`
      * cookie). Returns the new session; the refresh token is replaced when the instance rotates it.
      */

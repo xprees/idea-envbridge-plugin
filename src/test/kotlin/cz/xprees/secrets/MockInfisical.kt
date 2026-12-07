@@ -73,6 +73,19 @@ class MockInfisical : AutoCloseable {
 
     val baseUrl: String get() = "http://127.0.0.1:${server.address.port}"
 
+    /** Called with each secrets listing before it is answered (tests hold a request in flight with it). */
+    @Volatile
+    var secretsGate: ((Request) -> Unit)? = null
+
+    private val userEmails = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** A user session token (as the browser sign-in hands over) whose account is [email]. */
+    fun issueUserToken(email: String): String {
+        val token = synchronized(validTokens) { "user-token-${++tokenCounter}".also(validTokens::add) }
+        userEmails[token] = email
+        return token
+    }
+
     /** Makes every token issued so far invalid (simulates an expired session). */
     fun expireTokens() = synchronized(validTokens) { validTokens.clear() }
 
@@ -95,6 +108,13 @@ class MockInfisical : AutoCloseable {
         }
         val token = authorization?.removePrefix("Bearer ")
         if (token == null || synchronized(validTokens) { token !in validTokens }) return respond(exchange, 401, """{"message":"Token expired"}""")
+
+        // A user (browser) session: checked, and its account read from the server
+        if (request.method == "POST" && request.path == "/api/v1/auth/checkAuth") return respond(exchange, 200, """{"message":"Authenticated"}""")
+        if (request.method == "GET" && request.path == "/api/v1/user") {
+            val email = userEmails[token] ?: return respond(exchange, 403, """{"message":"Not a user session"}""")
+            return respond(exchange, 200, """{"user":{"id":"u1","email":"$email","username":"$email"}}""")
+        }
 
         if (request.method == "POST" && request.path.startsWith("/api/v4/secrets/") && request.path != "/api/v4/secrets/duplicate") {
             val key = URLDecoder.decode(request.path.removePrefix("/api/v4/secrets/"), StandardCharsets.UTF_8)
@@ -190,6 +210,7 @@ class MockInfisical : AutoCloseable {
             "/api/v4/secrets" -> {
                 val env = query["environment"]
                 val path = query["secretPath"]
+                secretsGate?.invoke(request)
                 val secrets = when {
                     env == "dev" && path == "/" -> """{"id":"id-DB_PASSWORD","secretKey":"DB_PASSWORD","secretValue":"dev-pass","type":"shared"},{"id":"id-API_KEY","secretKey":"API_KEY","secretValue":"dev-key","type":"shared"},{"id":"id-ConnectionStrings__Default","secretKey":"ConnectionStrings__Default","secretValue":"Server=db;Password=dev","type":"shared"}""" +
                         (if (query["recursive"] == "true") """,{"secretKey":"BACKEND_ONLY","secretValue":"b","type":"shared","secretPath":"/backend"}""" else "")

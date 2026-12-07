@@ -5,6 +5,7 @@ import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.openapi.diagnostic.logger
+import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.provider.NetworkErrors
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.provider.SecretProviderException.Kind
@@ -148,7 +149,15 @@ class BitwardenApi(val urls: BitwardenUrls, private val deviceIdentifier: String
             form != null -> form.filterValues { it != null }.entries.joinToString("&") { (k, v) -> "${enc(k)}=${enc(v!!)}" }
             else -> json
         }
-        val request = HttpRequest.newBuilder(URI.create(url))
+        val uri = URI.create(url)
+        // Checked again here, not only when the address was entered: an identity / API URL saved before the rule existed
+        if (!isSecureTarget(uri)) {
+            throw SecretProviderException(
+                Kind.CONFIGURATION,
+                "Refusing to send credentials to ${uri.scheme}://${uri.host}: use an https:// address (http:// only for a local server).",
+            )
+        }
+        val request = HttpRequest.newBuilder(uri)
             .timeout(Duration.ofMillis(READ_TIMEOUT_MS))
             .header("Accept", "application/json")
             .header("Device-Type", deviceType().toString())
@@ -181,6 +190,16 @@ class BitwardenApi(val urls: BitwardenUrls, private val deviceIdentifier: String
         private val LOG = logger<BitwardenApi>()
         const val CONNECT_TIMEOUT_MS = 10_000L
         const val READ_TIMEOUT_MS = 60_000L
+
+        /** `https://` to any host, plain `http://` only to a loopback address (the same rule as a connection's base URL). */
+        fun isSecureTarget(uri: URI): Boolean {
+            val host = uri.host ?: return false
+            return when (uri.scheme?.lowercase()) {
+                "https" -> true
+                "http" -> SecretConnection.isLoopback(host)
+                else -> false
+            }
+        }
 
         /** The registered OAuth client EnvBridge signs in as: Bitwarden's CLI client (`cli`), as the `bw` CLI does. */
         const val CLIENT_ID = "cli"
