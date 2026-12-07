@@ -53,6 +53,41 @@ class EnvReferencesTest {
         assertThat(prefix("""System.getenv("DB_PASSWORD")""")).isNull()
     }
 
+    /** ENV-17: the `KEY=` extent was a regex that backtracked quadratically on a long run of blanks; a hostile file froze the IDE. */
+    @Test(timeout = 2_000)
+    fun `a long run of blanks after a reference doesn't hang (ENV-17)`() {
+        // over the line cap: skipped
+        EnvReferences.find("K=infisical://" + " \t".repeat(16_000) + "\"", schemes)
+        // under the line cap, many times over (the old regex took seconds for one such line)
+        val line = "K=infisical://" + " \t".repeat(4_000) + "\"\n"
+        assertThat(EnvReferences.find(line.repeat(60), schemes)).isEmpty()
+        // the hand-written scan itself is linear, whatever the length
+        assertThat(EnvReferences.assignmentValue("K=infisical://A" + " \t".repeat(500_000) + "x", "infisical")).isNotNull()
+        assertThat(EnvReferences.assignmentValue("K=infisical://A" + " \t".repeat(500_000) + "\"", "infisical")).isNull()
+    }
+
+    @Test
+    fun `the KEY= extent keeps its meaning (ENV-17)`() {
+        fun value(line: String, scheme: String = "op") = EnvReferences.assignmentValue(line, scheme)?.let { line.substring(it.first, it.last + 1) }
+        assertThat(value("API=op://Private/Stripe/api key")).isEqualTo("op://Private/Stripe/api key")
+        assertThat(value("  export API = op://Private/Stripe/api key   # the key  ")).isEqualTo("op://Private/Stripe/api key")
+        assertThat(value("API=OP://v/i/f#x")).isEqualTo("OP://v/i/f#x")
+        assertThat(value("API=op://v/i/f \t")).isEqualTo("op://v/i/f")
+        assertThat(value("API=op://v/i/a b # c \"quoted\"")).isEqualTo("op://v/i/a b")
+        assertThat(value("API=op://v/i/a \"b\"")).isNull()
+        assertThat(value("API=\"op://v/i/f\"")).isNull()
+        assertThat(value("1API=op://v/i/f")).isNull()
+        assertThat(value("exportAPI=op://v/i/f")).isEqualTo("op://v/i/f")
+        assertThat(value("API=infisical://K", "op")).isNull()
+        // found in a file, at the right offsets, with CRLF and over several lines
+        val text = "# x\r\nA=infisical://K1 # c\r\nB=\"infisical://dev:K2\"\r\${PLACE}\n"
+        val found = EnvReferences.find(text, schemes)
+        assertThat(found.map { text.substring(it.start, it.end) }).containsExactly("infisical://K1", "infisical://dev:K2", "PLACE")
+        // a line over the cap isn't scanned; the next one is
+        val long = "X=" + "a".repeat(EnvReferences.MAX_LINE_LENGTH) + " \${SKIPPED}\n\${KEPT}"
+        assertThat(names(long)).containsExactly("KEPT")
+    }
+
     @Test
     fun `prod guard patterns`() {
         assertThat(ProdGuard.matches("prod", "prod*, live*")).isTrue()
@@ -66,6 +101,20 @@ class EnvReferencesTest {
         assertThat(listOf("dev", "stg", "preprod").none { ProdGuard.matches(it, default) }).isTrue()
         assertThat(ProdGuard.matches("stage1", "stage?")).isTrue()
         assertThat(ProdGuard.matches("prod", "")).isFalse()
+    }
+
+    @Test
+    fun `prod guard matches suffix names by token (ENV-14)`() {
+        val default = cz.xprees.secrets.core.settings.SecretsAppSettings.DEFAULT_PROD_GUARD_PATTERN
+        // names the plugin builds itself (`<worker>-<env>`) and other separators
+        listOf("worker:api-production", "api-production", "api_prod", "eu.live", "team/prd", "store:payments-prod", "API-PROD")
+            .forEach { assertThat(ProdGuard.matches(it, default)).describedAs(it).isTrue() }
+        // a token is matched whole: `preprod` is not `prod*`
+        listOf("preprod", "worker:api-preprod", "nonprod-eu", "dev", "worker:api-staging")
+            .forEach { assertThat(ProdGuard.matches(it, default)).describedAs(it).isFalse() }
+        // the whole name is still matched, so a glob across separators keeps working
+        assertThat(ProdGuard.matches("eu-live", "eu-*")).isTrue()
+        assertThat(ProdGuard.tokens("worker:api-production")).containsExactly("worker", "api", "production")
     }
 
     @Test

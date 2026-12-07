@@ -41,25 +41,35 @@ class EnvSpecLayers private constructor(
         val sensitiveValues: Set<String>,
         /** Keys marked `@internal`: resolved, but not handed to the process. */
         val internalKeys: Set<String>,
+        /** Keys whose value couldn't be checked against their `@type` (its `matches=` pattern took too long), with the type. */
+        val typeUnchecked: List<Pair<String, String>> = emptyList(),
     ) {
         override fun toString(): String =
-            "Check(missingRequired=$missingRequired, typeMismatches=$typeMismatches, sensitiveValues=${sensitiveValues.size}, internalKeys=$internalKeys)"
+            "Check(missingRequired=$missingRequired, typeMismatches=$typeMismatches, sensitiveValues=${sensitiveValues.size}, internalKeys=$internalKeys, " +
+                "typeUnchecked=$typeUnchecked)"
     }
 
     /** Checks the final [environment] of a launch (after references were resolved). */
     fun check(environment: Map<String, String>): Check {
         val missing = mutableListOf<String>()
         val mismatches = mutableListOf<Pair<String, String>>()
+        val unchecked = mutableListOf<Pair<String, String>>()
         val sensitive = LinkedHashSet<String>()
         val internal = LinkedHashSet<String>()
         for (spec in keys.values) {
             val value = environment[spec.key]
             if (spec.required && value.isNullOrEmpty()) missing += spec.key
-            if (spec.type != null && !value.isNullOrEmpty() && !spec.type.accepts(value)) mismatches += spec.key to spec.type.expected
+            if (spec.type != null && !value.isNullOrEmpty()) {
+                when (spec.type.verdict(value)) {
+                    false -> mismatches += spec.key to spec.type.expected
+                    null -> unchecked += spec.key to spec.type.expected
+                    true -> Unit
+                }
+            }
             if (spec.sensitive && !value.isNullOrEmpty()) sensitive += value
             if (spec.internal) internal += spec.key
         }
-        return Check(missing, mismatches, sensitive, internal)
+        return Check(missing, mismatches, sensitive, internal, unchecked)
     }
 
     companion object {

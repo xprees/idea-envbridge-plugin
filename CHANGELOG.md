@@ -318,6 +318,20 @@
   followed a link committed to the repository, so e.g. a `.env` linked to `.git/config` could be turned into git configuration that
   runs a command, and a linked `.dev.vars` copied the file it pointed to into the project. They now refuse a file that is a symbolic
   link, or whose folder links out of the project, with a message naming the file; the link and its target are left alone
+- **Hardening: production guard, `.env.<env>` targets, hostile patterns and env-spec parsing.**
+  - The production guard now also matches each part of a name between `-`, `_`, `.`, `:` and `/`, so suffix names such as the
+    Worker `api-production` that a Wrangler `[env.production]` block names (and *Sync to Cloudflare…* targets) ask first;
+    `preprod` still doesn't match `prod*`
+  - *Move File to Secret Manager…* and the reference updates after a move or rename read a `.env.<env>` file in its environment,
+    as launches and *Extract* do: a value moved from `.env.production` to `dev` gets a reference naming `dev` (it read prod
+    before), and a bare reference in that file is no longer rewritten when a `dev` secret of the same name moves
+  - *Move File to Secret Manager…* refuses a `.env` file that is a symbolic link or lies outside the project before anything is
+    written to the secret manager
+  - Finding references no longer freezes the IDE on a `KEY=` line with a long run of blanks (quadratic backtracking): the scan is
+    linear, lines over 8 KiB are skipped, and it can be cancelled
+  - A `.env.schema` `@type=string(matches=…)` pattern that backtracks without end gives up after about 100 ms and is reported as
+    "couldn't be checked" (a warning) instead of hanging; the launch checks now run off the UI thread
+  - Deeply nested env-spec values (`a(a(a(…`) are a parse error instead of a `StackOverflowError` in the editor
 - Connection dialog: the password-storage hint read "Settings › Appearance Behavior": the bundle turned the `&` into a mnemonic
   marker, which was dropped; it now reads "Appearance & Behavior"
 - Connection dialog: switching the sign-in method (e.g. Vault OIDC → Token) cleared options every method shares (Vault's

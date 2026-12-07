@@ -152,6 +152,9 @@ data class EnvSpecDiagnostic(val code: Code, val severity: Severity, val range: 
         /** An array without `]`. */
         UNCLOSED_BRACKET,
 
+        /** Calls and arrays nested deeper than [EnvSpecParser.MAX_NESTING] (args: the limit); the rest of the line is text. */
+        NESTING_TOO_DEEP,
+
         /** `@` not followed by a decorator name. */
         INVALID_DECORATOR,
 
@@ -185,6 +188,9 @@ data class EnvSpecDiagnostic(val code: Code, val severity: Severity, val range: 
 
         /** A literal value that doesn't fit the item's `@type` (args: key, expected type). */
         TYPE_MISMATCH,
+
+        /** A literal value that couldn't be checked against the item's `@type`: its `matches=` pattern took too long (args: key, expected type). */
+        TYPE_NOT_CHECKED,
 
         /** Decorators that belong to no item: a blank line separates them from the next one. */
         DETACHED_DECORATORS,

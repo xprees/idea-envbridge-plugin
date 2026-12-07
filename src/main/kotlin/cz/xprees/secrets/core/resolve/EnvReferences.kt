@@ -1,5 +1,6 @@
 package cz.xprees.secrets.core.resolve
 
+import com.intellij.openapi.progress.ProgressManager
 import cz.xprees.secrets.core.reference.ReferenceCompletion
 import cz.xprees.secrets.core.reference.ReferenceGrammar
 import cz.xprees.secrets.core.reference.SecretReference
@@ -69,38 +70,124 @@ object EnvReferences {
     /** Files larger than this are not scanned (generated or minified files). */
     const val MAX_TEXT_LENGTH = 512 * 1024
 
-    /** Every variable name and secret reference in [text]. */
+    /**
+     * Lines longer than this are not scanned for placeholders and references (minified or generated lines): it bounds the work a
+     * hostile line can cause, whatever the patterns do with it.
+     */
+    const val MAX_LINE_LENGTH = 8 * 1024
+
+    /**
+     * Every variable name and secret reference in [text]. Placeholders and references are looked for line by line (lines longer
+     * than [MAX_LINE_LENGTH] are skipped), and the work is cancellable ([ProgressManager.checkCanceled]): this runs in read
+     * actions on the editor's text, which a repository chooses.
+     */
     fun find(text: CharSequence, schemes: Collection<String>): List<Found> {
         if (text.length > MAX_TEXT_LENGTH) return emptyList()
         val result = mutableListOf<Found>()
         for (pattern in CODE_PATTERNS) {
+            ProgressManager.checkCanceled()
             pattern.findAll(text).forEach { m -> m.groups[1]?.let { g -> result += Found(g.value, g.range.first, g.range.last + 1, Kind.CODE) } }
         }
-        PLACEHOLDER.findAll(text).forEach { m -> m.groups[1]?.let { g -> result += Found(g.value, g.range.first, g.range.last + 1, Kind.PLACEHOLDER) } }
-        for (scheme in schemes) {
+        val schemePatterns = schemes.map { scheme ->
             val escaped = Regex.escape(scheme)
-            // References with spaces in their names (1Password labels: op://Private/Stripe/api key), where the extent is clear: the
-            // whole of a quoted string, or the whole value of a KEY= line up to a ` # comment`. Elsewhere a space ends a reference.
-            val spaced = mutableListOf<IntRange>()
-            val extents = Regex("""(?i)"($escaped://[^"\r\n]*)"|'($escaped://[^'\r\n]*)'|`($escaped://[^`\r\n]*)`""").findAll(text)
-                .mapNotNull { m -> (1..3).firstNotNullOfOrNull { m.groups[it] } } +
-                Regex("""(?im)^[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_.\-]*[ \t]*=[ \t]*($escaped://[^"'`\r\n]*?)(?:[ \t]+#[^\r\n]*)?[ \t]*$""")
-                    .findAll(text).mapNotNull { it.groups[1] }
-            for (group in extents) {
-                // Blanks at the edge are a typo, not part of a name (as the grammars say): the plain match below takes it to the blank
-                if (group.value.none(Char::isWhitespace) || group.value != group.value.trim() || spaced.any { group.range.first in it }) continue
-                val reference = runCatching { SecretReference.parse(group.value, listOf(scheme)) }.getOrNull() ?: continue
-                spaced += group.range
-                if (reference.key != null) result += Found(reference.key, group.range.first, group.range.last + 1, Kind.REFERENCE, reference)
+            Triple(
+                scheme,
+                Regex("""(?i)"($escaped://[^"\r\n]*)"|'($escaped://[^'\r\n]*)'|`($escaped://[^`\r\n]*)`"""),
+                Regex("""(?i)\b$escaped://[^\s"'`<>,;)\]}]+"""),
+            )
+        }
+        forEachLine(text) { lineStart, lineEnd ->
+            ProgressManager.checkCanceled()
+            if (lineEnd - lineStart > MAX_LINE_LENGTH) return@forEachLine
+            val line = text.subSequence(lineStart, lineEnd).toString()
+            PLACEHOLDER.findAll(line).forEach { m ->
+                m.groups[1]?.let { g -> result += Found(g.value, lineStart + g.range.first, lineStart + g.range.last + 1, Kind.PLACEHOLDER) }
             }
-            Regex("""(?i)\b$escaped://[^\s"'`<>,;)\]}]+""").findAll(text).forEach { m ->
-                if (spaced.any { m.range.first in it }) return@forEach
-                val reference = runCatching { SecretReference.parse(m.value, listOf(scheme)) }.getOrNull()
-                if (reference?.key != null) result += Found(reference.key, m.range.first, m.range.last + 1, Kind.REFERENCE, reference)
+            for ((scheme, quoted, plain) in schemePatterns) {
+                // References with spaces in their names (1Password labels: op://Private/Stripe/api key), where the extent is clear: the
+                // whole of a quoted string, or the whole value of a KEY= line up to a ` # comment`. Elsewhere a space ends a reference.
+                val spaced = mutableListOf<IntRange>()
+                val extents = quoted.findAll(line).mapNotNull { m -> (1..3).firstNotNullOfOrNull { m.groups[it]?.range } } +
+                    listOfNotNull(assignmentValue(line, scheme))
+                for (range in extents) {
+                    val value = line.substring(range.first, range.last + 1)
+                    // Blanks at the edge are a typo, not part of a name (as the grammars say): the plain match below takes it to the blank
+                    if (value.none(Char::isWhitespace) || value != value.trim() || spaced.any { range.first in it }) continue
+                    val reference = runCatching { SecretReference.parse(value, listOf(scheme)) }.getOrNull() ?: continue
+                    spaced += range
+                    if (reference.key != null) result += Found(reference.key, lineStart + range.first, lineStart + range.last + 1, Kind.REFERENCE, reference)
+                }
+                plain.findAll(line).forEach { m ->
+                    if (spaced.any { m.range.first in it }) return@forEach
+                    val reference = runCatching { SecretReference.parse(m.value, listOf(scheme)) }.getOrNull()
+                    if (reference?.key != null) result += Found(reference.key, lineStart + m.range.first, lineStart + m.range.last + 1, Kind.REFERENCE, reference)
+                }
             }
         }
         return result.distinctBy { it.start to it.end }.sortedBy { it.start }
     }
+
+    /** Calls [action] with the start and end (exclusive, before the terminator) of each line of [text] (`\n`, `\r\n` or `\r`). */
+    private inline fun forEachLine(text: CharSequence, action: (Int, Int) -> Unit) {
+        var start = 0
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '\n' || c == '\r') {
+                action(start, i)
+                if (c == '\r' && i + 1 < text.length && text[i + 1] == '\n') i++
+                start = i + 1
+            }
+            i++
+        }
+        action(start, text.length)
+    }
+
+    /**
+     * The value of a `KEY=scheme://…` line (optionally `export KEY=`), up to a ` # comment` and trailing blanks, as a range in
+     * [line]; null when the line isn't one or the value holds a quote. A linear hand-written scan: the equivalent regex
+     * (`=[ \t]*(scheme://[^"'`]*?)(?:[ \t]+#.*)?[ \t]*$`) backtracks quadratically on a long run of blanks.
+     */
+    internal fun assignmentValue(line: String, scheme: String): IntRange? {
+        var i = 0
+        val n = line.length
+        fun blanks() { while (i < n && (line[i] == ' ' || line[i] == '\t')) i++ }
+        blanks()
+        if (line.regionMatches(i, "export", 0, 6, ignoreCase = true) && i + 6 < n && (line[i + 6] == ' ' || line[i + 6] == '\t')) {
+            i += 6
+            blanks()
+        }
+        if (i >= n || !(line[i].isAsciiLetter() || line[i] == '_')) return null
+        i++
+        while (i < n && (line[i].isAsciiLetter() || line[i].isAsciiDigit() || line[i] == '_' || line[i] == '.' || line[i] == '-')) i++
+        blanks()
+        if (i >= n || line[i] != '=') return null
+        i++
+        blanks()
+        val valueStart = i
+        val prefix = "$scheme://"
+        if (!line.regionMatches(valueStart, prefix, 0, prefix.length, ignoreCase = true)) return null
+        // The value ends at the first place where only blanks, or blanks then `#` and a comment, follow; it may hold no quote
+        var p = valueStart + prefix.length
+        while (true) {
+            if (p >= n) return valueStart until n
+            val c = line[p]
+            when {
+                c == '"' || c == '\'' || c == '`' -> return null
+                c == ' ' || c == '\t' -> {
+                    var r = p
+                    while (r < n && (line[r] == ' ' || line[r] == '\t')) r++
+                    if (r >= n || line[r] == '#') return valueStart until p
+                    p = r
+                }
+                else -> p++
+            }
+        }
+    }
+
+    private fun Char.isAsciiLetter() = this in 'a'..'z' || this in 'A'..'Z'
+
+    private fun Char.isAsciiDigit() = this in '0'..'9'
 
     /**
      * When [linePrefix] (the line up to the caret) ends inside a reference whose grammar completes names itself

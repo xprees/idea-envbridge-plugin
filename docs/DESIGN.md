@@ -484,12 +484,17 @@ Kotlin, JavaScript/TypeScript, Python, Go, YAML, Properties, XML, Shell, `.env`,
 - References with spaces (1Password labels such as `op://Private/Stripe/api key`) are found where their extent is unambiguous:
   the whole of a quoted string (`"…"`, `'…'`, `` `…` ``), or the whole value of a `KEY=` line (also `export KEY=`) up to a
   ` # comment`. Elsewhere, unquoted, a space still ends a reference, so following text is never swallowed. Such a match is used
-  only when it parses; otherwise the plain match (up to the first space) is kept.
+  only when it parses; otherwise the plain match (up to the first space) is kept. The `KEY=` extent is a linear hand-written
+  scan (`EnvReferences.assignmentValue`; the regex it replaced backtracked quadratically on a long run of blanks), placeholders
+  (`${VAR}`, one line) and references are looked for line by line, lines longer than 8 KiB (`MAX_LINE_LENGTH`) are skipped, and
+  the scan calls `ProgressManager.checkCanceled()` per line, since it runs in read actions on text a repository chooses.
 - Masked inlay hints (`Infisical · dev · ••••`) and hover with comment, environments that define the key, *Reveal* and *Copy*.
 - Inspection: referenced variable missing from the bound environment (quick fixes: switch environment, open dashboard).
 - Console masking: injected values are replaced by `••••` in the Run and Debug consoles.
 - Status bar widget: bound project and environment, with a quick switcher. Environments matching the *prod guard* pattern
-  (default `prod*`) are shown in red and ask for confirmation before a launch.
+  (default `prod*`) are shown in red and ask for confirmation before a launch. The pattern is matched against the whole name and
+  against each token of it (split on `- _ . : /`), so `api-production` and `worker:api-prod` match `prod*`; a token is matched
+  whole, so `preprod` doesn't.
 - *Run with environment…*: run a configuration once against another environment without editing it.
 - Environment coverage and comparison: which environments define a key, and a keys-only diff of two environments.
 - Personal overrides: Infisical personal overrides are honoured (`includePersonalOverrides`).
@@ -505,8 +510,12 @@ Kotlin, JavaScript/TypeScript, Python, Go, YAML, Properties, XML, Shell, `.env`,
   key through `SecretsService.createSecret` / `updateSecret`, so the *Read-only* setting and providers that can't write refuse as
   everywhere (and `refusal` says so before trying); the production guard asks first. `applyReferences` then rewrites only the
   lines whose write was applied (not failed, not a change request) with `bindToReference`, the same edit *Extract* makes (binding
-  comment, or a varlock function in varlock mode), using `KeysIndex.Snapshot.reference` and `createdSecretLocation`, all in one
-  `WriteCommandAction` (one undo). Failures are reported by key with the provider's message.
+  comment, or a varlock function in varlock mode), using `KeysIndex.Snapshot.reference` of the file's snapshot
+  (`EditorReferences.snapshot`, as *Extract*: in `.env.production` a reference to `prod` is written bare, one to `dev` names it)
+  and `createdSecretLocation`, all in one `WriteCommandAction` (one undo). Failures are reported by key with the provider's
+  message. Before anything is written to the provider (when the action opens, on *Move* and in `move`), `fileRefusal` refuses a
+  file that is a symbolic link or whose folder links out of the project (`SafeProjectFiles`), or that isn't a file of the
+  project at all, so no value leaves for the secret manager when the file edit couldn't follow.
 - *Compare .env Files…* (`CompareEnvFilesAction`, `CompareEnvFilesDialog`, pure model `core/resolve/DotEnvComparison`): keys ×
   the `.env*` files directly in a directory, each cell `REFERENCE` (with the reference text; a binding comment counts),
   `PLAINTEXT`, `EMPTY` or `MISSING`. The model never keeps plaintext values. Editor documents are read, so unsaved changes count.
@@ -527,7 +536,8 @@ varlock compatibility mode. No varlock code is used; the grammar is reimplemente
 
 ### Parser (`core/envspec`, pure Kotlin, no platform dependencies)
 
-`EnvSpecParser.parse(text): EnvSpecFile` never throws. It returns:
+`EnvSpecParser.parse(text): EnvSpecFile` never throws. Calls and arrays nest at most `MAX_NESTING` (32) deep: deeper text is a
+`NESTING_TOO_DEEP` error and the rest of the line is read as text, so a hostile file can't overflow the stack. It returns:
 
 - `header: EnvSpecHeader?` — the comment text at the top of the file ended by a divider (`# ---` / `# ===`), with the **root
   decorators**; without a divider the top comment block belongs to the first item;
@@ -555,7 +565,10 @@ On top of it, still pure:
   `number(min=, max=, isInt=)`, `integer`, `port`, `url`, `boolean`, `email`, `uuid`; other varlock types (`ip`, `domain`,
   `timeZone`, …) are accepted unchecked; the plugins' data types (`PLUGIN`: `awsAccessKey`, `dopplerServiceToken`, …, see the
   varlock mode below) with their checks and implied sensitivity / `internal` (`impliesSensitive`, `impliesInternal`, ranking below
-  explicit decorators and above `@defaultSensitive`). `accepts(value)` and `expected` (for messages; no value).
+  explicit decorators and above `@defaultSensitive`). `accepts(value)` and `expected` (for messages; no value). A `matches=`
+  pattern is the repository's text, so it runs through `BoundedRegex`: the input is a `CharSequence` that checks for cancellation
+  and a 100 ms deadline every few thousand reads; on timeout `verdict(value)` is null, "couldn't check", which the editor reports
+  as `TYPE_NOT_CHECKED` and the launch as its own warning, never as a mismatch (`accepts` treats it as accepted).
 - `EnvSpecLayers.of(files, environment, defaults)`: per key `required`, `sensitive`, `internal`, `type`, merged over the files of a
   launch (lowest precedence first). A later file's explicit decorator wins; without one, the root defaults of the **first file
   that declares the key** apply (varlock applies defaults per file); a file without them uses `Defaults.NATIVE` (not required, not
@@ -567,14 +580,15 @@ On top of it, still pure:
 ### At launch
 
 `EnvFileReferences.prepare(profile, configured, resolver, override)` (in the launch's background task) reads the files, and
-`LaunchChecks.apply` applies the decorators to the resolved environment before `SecretsProgramRunner` hands it on:
+`LaunchChecks.apply` (in the same background task, since `matches=` patterns run there) applies the decorators to the resolved
+environment before `SecretsProgramRunner` hands it on:
 
 | Decorator | Effect |
 |---|---|
 | `@required` (root `@defaultRequired`; `@optional` overrides) | A required key whose final value (files, resolved references and the configuration's own values) is empty or unset **stops the launch**: an error notification names the keys (*Retry*, *Settings*). Values are never shown |
 | `@sensitive` (root `@defaultSensitive`; `@public` overrides) | Its non-empty value joins the secret values masked in the console (`SECRET_VALUES` → `SecretMaskingService`, same 4-character minimum) |
 | `@internal` | Resolved and checked, but removed from the environment given to the process; a value set on the configuration itself is kept. An attached file declaring internal keys is read by EnvBridge and detached from the copy, so the IDE can't load them again |
-| `@type` | A value that doesn't fit is reported in a warning notification (*Some values of … don't match their @type*: `KEY: the value doesn't match @type=port`), never the value. **Not blocking**, deliberately: types are a hint and a wrong warning must not stop work; no setting |
+| `@type` | A value that doesn't fit is reported in a warning notification (*Some values of … don't match their @type*: `KEY: the value doesn't match @type=port`), never the value; a value a `matches=` pattern couldn't check in time gets its own line (`KEY: the value couldn't be checked against @type=…`). **Not blocking**, deliberately: types are a hint and a wrong warning must not stop work; no setting |
 
 Which launches: those EnvBridge already took (references) and, new, configurations whose env files use a `NATIVE` decorator
 (`EnvFileReferences.usesDecorators`, checked in `canRun`; parsed files are cached by modification time). Projects whose files
@@ -710,7 +724,10 @@ environment becomes the file's (bare references fall back to it, completion list
 without an environment), folders are unknown there (only root keys of other environments are indexed), and an environment that
 isn't indexed is unknown rather than missing (`isBoundIndexed`). Hints, hover (tooltip and gutter actions read
 `Resolved.target`, the reference with the file's environment filled in), the missing-secret inspection, completion, the plaintext
-inspection and *Bind* / *Extract* use it.
+inspection, *Bind* / *Extract* and *Move File to Secret Manager…* use it. `ReferenceUpdater` (the reference updates after a move
+or rename) reads each such file with that environment's defaults (`environmentFor` with the keys index's environments, no
+request), and its bare references don't count as following the selection: in `.env.production` a bare reference to a moved `dev`
+secret is left alone, one to a moved `prod` secret is updated.
 
 ### Editor
 
@@ -2655,8 +2672,8 @@ How EnvBridge uses it:
 ### Writes
 
 All through `SecretsService`, so *Read-only* refuses them before any request and the prod guard asks in the dialogs. The prod
-guard matches `kind:name` environments by their name too (`worker:prod-api` matches `prod*`), since Cloudflare environments
-aren't named after stages. **Changing a Worker's secret deploys a new version of that Worker**, which the method's description
+guard matches `kind:name` environments by the tokens of their name too (`worker:prod-api` and the `worker:api-production` that
+an `[env.production]` block names `<name>-<env>` both match `prod*`), since Cloudflare environments aren't named after stages. **Changing a Worker's secret deploys a new version of that Worker**, which the method's description
 says.
 
 - Names: not empty, no whitespace (Cloudflare's rule for store secrets). Values: not empty, at most 64 KiB.

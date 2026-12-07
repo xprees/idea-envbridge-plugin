@@ -96,6 +96,7 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
             private var plan: EnvResolution.Plan? = null
             private var result: EnvResolution.Result? = null
             private var wrangler: WranglerLaunch.Target? = null
+            private var outcome: LaunchChecks.Outcome? = null
 
             override fun run(indicator: ProgressIndicator) {
                 indicator.isIndeterminate = true
@@ -106,7 +107,10 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
                 VarlockLaunch.checkProblems(files.varlock)
                 val plan = resolver.plan(files.envs).also { plan = it }
                 val resolved = resolver.resolve(plan, environment = override, variableEnvironments = files.variableEnvironments)
-                result = VarlockLaunch.resolve(environment.project, files, resolved, resolver, override ?: SecretBindingService.environmentOverride(configured))
+                val final = VarlockLaunch.resolve(environment.project, files, resolved, resolver, override ?: SecretBindingService.environmentOverride(configured))
+                    .also { result = it }
+                // The env-spec checks run the file's `matches=` patterns: here, off the EDT
+                outcome = LaunchChecks.apply(files, final, configured)
                 // A local Worker (wrangler dev, Vite with the Cloudflare plugin): how Wrangler takes the values, read here off the EDT
                 wrangler = runCatching { WranglerLaunch.target(profile, configured) }.onFailure { if (it is com.intellij.openapi.progress.ProcessCanceledException) throw it }.getOrNull()
             }
@@ -114,7 +118,7 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
             override fun onSuccess() {
                 val resolved = result ?: return
                 val files = prepared ?: return
-                val outcome = LaunchChecks.apply(files, resolved, configured)
+                val outcome = outcome ?: return
                 if (outcome.missingRequired.isNotEmpty()) {
                     SecretsNotifications.requiredMissing(environment.project, profile.name, outcome.missingRequired) { execute(environment) }
                     return

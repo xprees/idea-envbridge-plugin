@@ -1,6 +1,7 @@
 package cz.xprees.secrets.run
 
 import cz.xprees.secrets.SecretsBundle
+import cz.xprees.secrets.core.envspec.BoundedRegex
 import cz.xprees.secrets.core.resolve.EnvResolution
 
 /**
@@ -10,7 +11,8 @@ import cz.xprees.secrets.core.resolve.EnvResolution
  * - `@required` keys whose value is missing or empty stop the launch ([Outcome.missingRequired]);
  * - values of `@sensitive` keys are masked in the console like secrets from a secret manager ([Outcome.maskedValues]);
  * - `@internal` keys are left out of the process environment (a value set on the configuration itself is kept);
- * - values that don't fit their `@type` become warnings naming the key and the type, never the value; the launch goes on;
+ * - values that don't fit their `@type` become warnings naming the key and the type, never the value; the launch goes on. So
+ *   do values that couldn't be checked because the file's `matches=` pattern took too long ([BoundedRegex]);
  * - required keys of the `.env` templates next to the run's `.env` files ([EnvFileReferences.Prepared.templateRequired]) that
  *   nothing provides (no secret, `.env` file, value on the configuration, local override or variable of the IDE's own environment,
  *   which the process inherits) become a warning ([Outcome.templateMissing]); the launch goes on.
@@ -22,7 +24,7 @@ object LaunchChecks {
         val environment: Map<String, String>,
         val maskedValues: Set<String>,
         val missingRequired: List<String>,
-        /** Values that don't fit their `@type`: key and type, never the value. */
+        /** Values that don't fit their `@type`, or couldn't be checked against it: key and type, never the value. */
         val typeWarnings: List<String>,
         /** Required keys of a template ([EnvFileReferences.Prepared.templateRequired]) nothing provides: key -> template name. */
         val templateMissing: Map<String, String> = emptyMap(),
@@ -39,6 +41,8 @@ object LaunchChecks {
     }
 
     /**
+     * Off the EDT: a `matches=` pattern runs here (bounded, but up to [BoundedRegex.DEFAULT_TIMEOUT_MS] per value).
+     *
      * @param parent the environment the launched process inherits (the IDE's own); a key set there counts as provided
      */
     fun apply(
@@ -48,7 +52,8 @@ object LaunchChecks {
         parent: Map<String, String> = System.getenv(),
     ): Outcome {
         val check = files.check(resolved.environment)
-        val warnings = check.typeMismatches.map { (key, expected) -> SecretsBundle.message("envspec.launch.type", key, expected) }
+        val warnings = check.typeMismatches.map { (key, expected) -> SecretsBundle.message("envspec.launch.type", key, expected) } +
+            check.typeUnchecked.map { (key, expected) -> SecretsBundle.message("envspec.launch.type.unchecked", key, expected) }
         val environment = resolved.environment.filterKeys { it !in check.internalKeys || it in configured }
         // Local overrides are already in the resolved environment (they replace secrets); @required keys are reported on their own
         val credentials = files.varlock?.credentialKeys.orEmpty()

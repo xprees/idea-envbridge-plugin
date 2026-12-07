@@ -11,8 +11,14 @@ sealed interface EnvSpecType {
     /** The type's name as written (`string`, `enum`, …). */
     val name: String
 
-    /** Whether [value] fits; values are never part of the result. */
+    /** Whether [value] fits; values are never part of the result. A value that couldn't be checked ([verdict] null) is accepted. */
     fun accepts(value: String): Boolean
+
+    /**
+     * Whether [value] fits (true, false), or null when it couldn't be checked: a `matches=` pattern from the file took longer
+     * than [BoundedRegex.DEFAULT_TIMEOUT_MS]. For callers that report that as a warning of its own.
+     */
+    fun verdict(value: String): Boolean? = accepts(value)
 
     /** A short description of what is expected, for messages: `port`, `enum(a, b)`, `string(startsWith=sk-)`. */
     val expected: String
@@ -51,13 +57,23 @@ sealed interface EnvSpecType {
     ) : EnvSpecType {
         override val name = "string"
 
-        override fun accepts(value: String): Boolean =
-            (startsWith == null || value.startsWith(startsWith)) &&
+        override fun accepts(value: String): Boolean = verdict(value) != false
+
+        override fun verdict(value: String): Boolean? {
+            val fits = (startsWith == null || value.startsWith(startsWith)) &&
                 (endsWith == null || value.endsWith(endsWith)) &&
-                (matches == null || matches.containsMatchIn(value)) &&
                 (minLength == null || value.length >= minLength) &&
                 (maxLength == null || value.length <= maxLength) &&
                 (isLength == null || value.length == isLength)
+            if (!fits) return false
+            if (matches == null) return true
+            // The pattern is the repository's: bounded in time, and a timeout means "couldn't check", not a mismatch
+            return try {
+                BoundedRegex.containsMatchIn(matches, value)
+            } catch (_: BoundedRegex.Timeout) {
+                null
+            }
+        }
     }
 
     data class EnumType(val values: List<String>) : EnvSpecType {

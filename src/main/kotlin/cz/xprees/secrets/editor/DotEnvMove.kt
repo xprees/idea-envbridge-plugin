@@ -1,10 +1,15 @@
 package cz.xprees.secrets.editor
 
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Document
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.ProjectFileIndex
+import com.intellij.psi.PsiDocumentManager
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.envspec.EnvFileNames
+import cz.xprees.secrets.core.io.SafeProjectFiles
 import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.model.SecretEntry
 import cz.xprees.secrets.core.model.SecretOrigin
@@ -18,6 +23,7 @@ import cz.xprees.secrets.core.resolve.DotEnvTemplates
 import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.core.resolve.ProdGuard
 import cz.xprees.secrets.core.resolve.SecretsService
+import java.nio.file.Path
 
 /**
  * *Move File to Secret Manager…*: every plaintext value of a `.env` file goes to one folder of one environment of the bound
@@ -103,6 +109,21 @@ object DotEnvMove {
     }
 
     /**
+     * Why the file of [document] must not be moved, or null: it is a symbolic link, a folder on its path links out of the project
+     * ([SafeProjectFiles]), or it isn't a file of the project at all. Checked before anything is written to the provider, since the
+     * values would otherwise go to the secret manager and the file edit be refused (or go through the link) afterwards.
+     */
+    fun fileRefusal(project: Project, document: Document): String? {
+        val file = FileDocumentManager.getInstance().getFile(document) ?: return null
+        SafeProjectFiles.problem(project, file)?.let { return it }
+        val inContent = ReadAction.compute<Boolean, RuntimeException> { ProjectFileIndex.getInstance(project).isInContent(file) }
+        val underBase = file.isInLocalFileSystem && project.basePath?.let { base ->
+            runCatching { file.toNioPath().toAbsolutePath().normalize().startsWith(Path.of(base).toAbsolutePath().normalize()) }.getOrDefault(false)
+        } == true
+        return if (inContent || underBase) null else SecretsBundle.message("dotenv.move.outside", file.presentableUrl)
+    }
+
+    /**
      * Writes the selected [items] to [scope], one by one, so one refusal doesn't stop the rest: creates new keys, overwrites
      * the others; equal ones need no write. Key → outcome (null: nothing written), or the failure. Off the EDT.
      */
@@ -122,9 +143,14 @@ object DotEnvMove {
     /**
      * Replaces the values of the keys whose write succeeded ([outcomes]) with references to where they are now, in one
      * undoable command, and reports what happened to each key. On the EDT.
+     *
+     * The references are written as the file reads them, as *Extract Value to Secret Manager…* does ([EditorReferences.snapshot]):
+     * in a `.env.<env>` file a reference without an environment reads `<env>`, so one to another environment names it.
      */
     fun applyReferences(project: Project, document: Document, connection: SecretConnection, scope: SecretScope, outcomes: Map<String, Result<WriteOutcome?>>): Report {
-        val snapshot = KeysIndex.getInstance(project).current()
+        val current = KeysIndex.getInstance(project).current()
+        val psi = PsiDocumentManager.getInstance(project).getPsiFile(document)
+        val snapshot = if (psi != null) EditorReferences.snapshot(psi, current) else current
         val provider = SecretProvider.byId(connection.providerId)
         val moved = outcomes.filterValues { it.getOrNull() == WriteOutcome.APPLIED || (it.isSuccess && it.getOrNull() == null) }.keys.toList()
         val references = moved.associateWith { key ->
@@ -148,7 +174,8 @@ object DotEnvMove {
     }
 
     /**
-     * The whole move without the dialog: refuses when writes aren't allowed or a production environment isn't confirmed
+     * The whole move without the dialog: refuses when writes aren't allowed, the file isn't safe to edit ([fileRefusal]) or a
+     * production environment isn't confirmed
      * ([confirmProduction] is asked with the environment), then [write]s and [applyReferences]. Blocking (the writes); the
      * dialog runs the same steps with a progress indicator.
      */
@@ -161,6 +188,7 @@ object DotEnvMove {
         confirmProduction: (String) -> Boolean,
     ): Report {
         refusal(connection)?.let { return Report(refused = it) }
+        fileRefusal(project, document)?.let { return Report(refused = it) }
         if (ProdGuard.needsConfirmation(project, scope.environment) && !confirmProduction(scope.environment)) {
             return Report(refused = SecretsBundle.message("dotenv.move.cancelled"))
         }

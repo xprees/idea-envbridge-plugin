@@ -54,6 +54,10 @@ class MoveDotEnvToSecretManagerAction : DumbAwareAction() {
                 SecretsNotifications.error(project, SecretsBundle.message("dotenv.move.action"), it)
                 return
             }
+            DotEnvMove.fileRefusal(project, document)?.let {
+                SecretsNotifications.error(project, SecretsBundle.message("dotenv.move.action"), it)
+                return
+            }
             val candidates = DotEnvMove.candidates(project, document.text)
             if (candidates.isEmpty()) {
                 SecretsNotifications.info(project, SecretsBundle.message("dotenv.move.nothing", file.name))

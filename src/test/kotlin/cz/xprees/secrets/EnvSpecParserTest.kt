@@ -298,4 +298,21 @@ class EnvSpecParserTest {
         assertThat(EnvSpecParser.isDivider("--")).isFalse()
         assertThat(EnvSpecParser.isDivider("text ---")).isFalse()
     }
+
+    /** ENV-41: nesting used to recurse without a limit, and a StackOverflowError escaped into the editor. */
+    @Test
+    fun `deep nesting is a parse error, not a stack overflow (ENV-41)`() {
+        val deepCall = "# @type=" + "a(".repeat(200_000) + "\nA=x\n"
+        val file = parse(deepCall)
+        assertThat(file.codes()).contains(Code.NESTING_TOO_DEEP).doesNotContain(Code.UNCLOSED_PARENTHESIS)
+        assertThat(file.items.map { it.key }).containsExactly("A")
+        val deepArray = parse("A=" + "f(".repeat(10) + "[".repeat(200_000) + "\n")
+        assertThat(deepArray.codes()).contains(Code.NESTING_TOO_DEEP)
+        assertThat(deepArray.diagnostics.single { it.code == Code.NESTING_TOO_DEEP }.severity).isEqualTo(Severity.ERROR)
+        // Within the limit, as before
+        val nested = "f(".repeat(EnvSpecParser.MAX_NESTING - 1) + "x" + ")".repeat(EnvSpecParser.MAX_NESTING - 1)
+        val ok = parse("# @type=$nested\nA=\n")
+        assertThat(ok.diagnostics).isEmpty()
+        assertThat(ok.items.single().decorator("type")!!.value).isInstanceOf(EnvSpecValue.Call::class.java)
+    }
 }
