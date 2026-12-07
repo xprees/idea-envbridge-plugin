@@ -29,6 +29,7 @@ import cz.xprees.secrets.cloudflare.wrangler.LocalSecretsStoreSeed
 import cz.xprees.secrets.cloudflare.wrangler.WranglerLocalDev
 import cz.xprees.secrets.cloudflare.wrangler.WranglerModel
 import cz.xprees.secrets.core.model.SecretValue
+import cz.xprees.secrets.core.resolve.EnvNames
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.run.SecretsNotifications
 import java.nio.file.Path
@@ -121,7 +122,7 @@ class FillDevVarsDialog(
     private var keys: List<CloudflareSync.SourceKey>? = null
     private val table = TickTableModel<DevVarsFill.Row>(
         listOf("devvars.column.name", "devvars.column.action"),
-        { listOf(it.name, describe(it)) }, { it.enabled }, { it.selected }, { row, on -> row.copy(selected = on) }, { updateStatus() },
+        { listOf(EnvNames.display(it.name), describe(it)) }, { it.enabled }, { it.selected }, { row, on -> row.copy(selected = on) }, { updateStatus() },
     )
 
     init {

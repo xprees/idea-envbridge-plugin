@@ -200,6 +200,23 @@ configuration's variables:
 | M2 | Node.js / npm / Bun, Python (incl. FastAPI, Django, pytest), Go, Docker image / Dockerfile / Compose (the Docker run configuration's environment variables: the container's environment, or the `docker compose` process environment for `${VAR}` interpolation; no temporary env file was needed), `.env` files holding references, Terminal (opt-in per project, through the terminal's `ShellExecOptionsCustomizer`, which replaces the deprecated `LocalTerminalCustomizer` and is still marked experimental) |
 | M4 (done) | Rider `.NET Project` and `.NET Executable` configurations (ASP.NET Core included), patched through the platform's public XML form of environment variables, so no Rider API is needed; launch-profile configurations read `launchSettings.json` and can't be patched. `appsettings*.json` awareness (`Section__Key` ⇄ `Section:Key`): overridden settings marked, plaintext secrets reported. Database data sources: an "Infisical" authentication provider (`connectionInterceptor`) whose user and password are references resolved at connect time |
 
+### Variable names are untrusted (threat model)
+
+A scope import brings in every name of a bound environment, so anyone who can write a secret there chooses the names that
+reach the developer's machine. Most providers allow free text (Vault KV field names, 1Password field labels, AWS JSON keys, BWS
+keys, Bitwarden custom fields). `core/resolve/EnvNames` checks names at every sink:
+
+- **Process environments** (run configurations, new terminal tabs, Docker): no shell parses the map, so dotted names are fine.
+  `EnvResolution` leaves out an empty name or one with `=`, NUL or a control character (scope imports and reference variables)
+  and warns.
+- **Shell files** (*Load Secrets into Terminal*, `ShellSyntax`, every shell including PowerShell): the file is code the shell runs,
+  so only `^[A-Za-z_][A-Za-z0-9_]*$` names are written. cmd also refuses values with `"` (it can't escape them inside
+  `set "…"`) and line breaks. Left-out names are listed in a warning.
+- **dotenv files** (`.env.example` updates, *Fill .dev.vars*, `NAME=<reference>` lines in `.env`): only the key grammar the
+  dotenv parsers read back (`[A-Za-z_][A-Za-z0-9_.\-]*`), so a name can't add or change a line.
+
+Warnings show names escaped (control characters as `\n`, `\u001b`, …) and shortened, and never values.
+
 ## Caching
 
 - Values are kept **in memory only**. Browsing and editor features use a short-lived cache (default 5 minutes, configurable),

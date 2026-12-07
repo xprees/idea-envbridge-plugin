@@ -14,6 +14,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.dsl.builder.bind
 import com.intellij.ui.dsl.builder.panel
 import cz.xprees.secrets.SecretsBundle
+import cz.xprees.secrets.core.resolve.EnvNames
 import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.run.SecretsNotifications
 import javax.swing.JComponent
@@ -48,6 +49,12 @@ class UpdateDotEnvTemplateAction : DumbAwareAction() {
             SecretsBundle.message("template.update.done", update.template.name, update.added.size, update.added.joinToString(", "))
         }
         SecretsNotifications.info(project, message)
+        if (update.skipped.isNotEmpty()) {
+            SecretsNotifications.launchWarnings(
+                project, update.template.name,
+                listOf(SecretsBundle.message("template.update.skipped.names", EnvNames.displayAll(update.skipped))),
+            )
+        }
     }
 
     companion object {

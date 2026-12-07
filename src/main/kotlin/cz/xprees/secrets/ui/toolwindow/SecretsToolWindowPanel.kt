@@ -1000,6 +1000,8 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
             val lines = selectedNodes().mapNotNull { node ->
                 val reference = referenceOf(node) ?: return@mapNotNull null
                 val name = reference.key ?: cz.xprees.secrets.ui.actions.AddSecretsToRunConfigurationAction.SCOPE_VARIABLE
+                // A name with a line break or `=` would turn into other lines or names in the paste: left out
+                if (!cz.xprees.secrets.core.resolve.EnvNames.isProcessName(name)) return@mapNotNull null
                 "$name=${reference.format()}"
             }.distinct()
             if (lines.isNotEmpty()) CopyPasteManager.getInstance().setContents(StringSelection(lines.joinToString("\n")))

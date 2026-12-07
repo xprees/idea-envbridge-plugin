@@ -47,7 +47,13 @@ object DotEnvTemplateFiles {
     fun template(directory: VirtualFile): VirtualFile? = DotEnvTemplates.NAMES.firstNotNullOfOrNull { directory.findChild(it)?.takeIf { f -> !f.isDirectory } }
 
     /** What [updateTemplate] did. */
-    data class Update(val template: VirtualFile, val added: List<String>, val created: Boolean)
+    data class Update(
+        val template: VirtualFile,
+        val added: List<String>,
+        val created: Boolean,
+        /** Keys left out because they aren't dotenv names ([DotEnvTemplates.invalidKeys]). */
+        val skipped: List<String> = emptyList(),
+    )
 
     /**
      * Writes the template of [directory] (creates [DotEnvTemplates.DEFAULT_NAME] when there is none): appends a `KEY=` line for
@@ -59,14 +65,15 @@ object DotEnvTemplateFiles {
         val before = existing?.let(::text).orEmpty()
         val keys = dotenvVariables(directory).keys + secretKeys
         val added = DotEnvTemplates.missing(before, keys)
-        if (existing != null && added.isEmpty()) return Update(existing, emptyList(), created = false)
+        val skipped = DotEnvTemplates.invalidKeys(keys)
+        if (existing != null && added.isEmpty()) return Update(existing, emptyList(), created = false, skipped = skipped)
         val merged = DotEnvTemplates.merge(before, keys)
         var file: VirtualFile? = existing
         WriteCommandAction.runWriteCommandAction(project, SecretsBundle.message("template.update.command"), null, {
             val target = file ?: directory.createChildData(this, DotEnvTemplates.DEFAULT_NAME).also { file = it }
             write(target, before, merged)
         })
-        return Update(file!!, added, created = existing == null)
+        return Update(file!!, added, created = existing == null, skipped = skipped)
     }
 
     /**

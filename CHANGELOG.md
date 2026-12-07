@@ -286,6 +286,11 @@
 
 ### Fixed
 
+- **Security: secret names can no longer run commands in a terminal.** *Load Secrets into Terminal* wrote names from the secret
+  manager into the file the shell loads without checking them, so a secret named e.g. `A=1;touch x;B` ran a command. Now only
+  names made of letters, digits and `_` are written, for every shell. Command Prompt also leaves out values containing `"`. Names
+  written into `.env.example` and `.dev.vars` must be valid dotenv keys. Names no process can hold (empty, `=`, control
+  characters) are left out of launches and terminal tabs. Every left-out name is listed in a warning
 - Connection dialog: the password-storage hint read "Settings › Appearance Behavior": the bundle turned the `&` into a mnemonic
   marker, which was dropped; it now reads "Appearance & Behavior"
 - Connection dialog: switching the sign-in method (e.g. Vault OIDC → Token) cleared options every method shares (Vault's

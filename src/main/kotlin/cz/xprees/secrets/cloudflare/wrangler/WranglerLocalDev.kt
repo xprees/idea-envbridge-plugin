@@ -1,5 +1,6 @@
 package cz.xprees.secrets.cloudflare.wrangler
 
+import cz.xprees.secrets.core.resolve.EnvNames
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -85,9 +86,11 @@ object WranglerLocalDev {
     /**
      * [text] (a dotenv file) with [lines] (name -> the text after `NAME=`, already quoted) written in: an existing assignment of
      * a name is replaced where it is (every one of them, multi-line quoted values included), new names are appended in order.
-     * Everything else stays as it was.
+     * Everything else stays as it was. A name that isn't a dotenv name ([EnvNames.isDotEnvName]) is never written: callers
+     * refuse those first and say so ([DevVarsFill.rows]); this is the last line of defence.
      */
-    fun merge(text: String, lines: Map<String, String>): String {
+    fun merge(text: String, entries: Map<String, String>): String {
+        val lines = entries.filterKeys { EnvNames.isDotEnvName(it) }
         if (lines.isEmpty()) return text
         val normalized = text.replace("\r\n", "\n")
         val source = if (normalized.isEmpty()) emptyList() else normalized.removeSuffix("\n").split('\n')

@@ -92,11 +92,11 @@ object DotEnvTemplates {
     /**
      * [template] (null or empty: a new file) with a `KEY=` line appended for each of [keys] it doesn't mention yet
      * ([mentionedKeys]), in the order given. Nothing else changes: comments, order, values and keys missing from [keys] stay.
+     * Keys that aren't dotenv names ([invalidKeys], e.g. a secret's name with a line break) are never written.
      */
     fun merge(template: String?, keys: Collection<String>): String {
         val text = template.orEmpty()
-        val mentioned = mentionedKeys(text)
-        val added = keys.distinct().filter { it !in mentioned }
+        val added = missing(text, keys)
         if (added.isEmpty()) return text
         val lineEnd = if ("\r\n" in text) "\r\n" else "\n"
         return buildString {
@@ -109,8 +109,11 @@ object DotEnvTemplates {
     /** The keys of [keys] that [merge] would add to [template]. */
     fun missing(template: String?, keys: Collection<String>): List<String> {
         val mentioned = mentionedKeys(template.orEmpty())
-        return keys.distinct().filter { it !in mentioned }
+        return keys.distinct().filter { it !in mentioned && EnvNames.isDotEnvName(it) }
     }
+
+    /** The keys of [keys] that [merge] leaves out because they aren't dotenv names ([EnvNames.isDotEnvName]). */
+    fun invalidKeys(keys: Collection<String>): List<String> = keys.distinct().filterNot { EnvNames.isDotEnvName(it) }
 
     private val ASSIGNMENT = Regex("""^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.\-]*)[ \t]*=)([^\r\n]*)""", RegexOption.MULTILINE)
 

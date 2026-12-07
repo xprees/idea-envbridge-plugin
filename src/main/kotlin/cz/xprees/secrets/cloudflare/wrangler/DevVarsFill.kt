@@ -15,6 +15,7 @@ import cz.xprees.secrets.core.model.SecretValue
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.resolve.DotEnv
+import cz.xprees.secrets.core.resolve.EnvNames
 import cz.xprees.secrets.core.resolve.ProdGuard
 import cz.xprees.secrets.core.resolve.SecretBindingService
 import cz.xprees.secrets.editor.DotEnvTemplateFiles
@@ -95,6 +96,8 @@ object DevVarsFill {
             val key = keys[name]
             val action = if (name in existing) Action.OVERWRITE else Action.ADD
             val problem = when {
+                // Names come from the Wrangler file or the secret manager: one that could add or change a line is never written
+                !EnvNames.isDotEnvName(name) -> SecretsBundle.message("devvars.row.invalid.name")
                 key == null -> SecretsBundle.message("devvars.row.not.in.source")
                 else -> key.problem
             }

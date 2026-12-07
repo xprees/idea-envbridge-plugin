@@ -53,10 +53,10 @@ class ShellSyntaxTest {
     }
 
     @Test
-    fun `cmd doubles percent signs and leaves out values with line breaks`() {
-        assertThat(ShellSyntax.Cmd.unsupported(tricky)).containsExactly("MULTILINE")
+    fun `cmd doubles percent signs and leaves out values with line breaks or double quotes`() {
+        assertThat(ShellSyntax.Cmd.unsupported(tricky)).containsExactlyInAnyOrder("QUOTES", "MULTILINE")
         val text = ShellSyntax.Cmd.file(tricky)
-        assertThat(text).contains("set \"SPECIAL=\$HOME `id` \\ %%PATH%% !x & | ; *\"\r\n").doesNotContain("line1")
+        assertThat(text).contains("set \"SPECIAL=\$HOME `id` \\ %%PATH%% !x & | ; *\"\r\n").doesNotContain("line1").doesNotContain("QUOTES")
         assertThat(ShellSyntax.Cmd.loadCommand(Path.of("C:\\T\\e.cmd"))).isEqualTo("call \"C:\\T\\e.cmd\" & del \"C:\\T\\e.cmd\"")
     }
 
