@@ -14,6 +14,7 @@ import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.execution.ParametersListUtil
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.resolve.EnvNames
+import cz.xprees.secrets.core.resolve.ProjectTrust
 import cz.xprees.secrets.run.SecretsNotifications
 import org.jetbrains.plugins.terminal.TerminalProjectOptionsProvider
 import org.jetbrains.plugins.terminal.TerminalToolWindowManager
@@ -37,6 +38,8 @@ class LoadSecretsIntoTerminalAction : DumbAwareAction(AllIcons.Actions.Download)
 
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
+        // An untrusted project's terminal settings may come from the repository: nothing is fetched (TerminalSecrets checks again)
+        if (!ProjectTrust.isTrusted(project)) return SecretsNotifications.untrusted(project)
         val widget = currentWidget(project) ?: return
         val command = widget.shellCommand ?: runCatching {
             ParametersListUtil.parse(TerminalProjectOptionsProvider.getInstance(project).shellPath)

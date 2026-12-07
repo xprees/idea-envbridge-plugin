@@ -8,16 +8,18 @@ import cz.xprees.secrets.core.settings.SecretsAppSettings
 /**
  * Production environments: they are marked (status bar, environment pickers) and, unless turned off in the settings, ask for a
  * confirmation before secrets from them reach a process or a terminal, and before secrets in them are created or changed.
- * A project's own list of production environments (picked in its settings) wins over the name pattern (default
- * `prod*, production*, prd*, live*` — `prd` is Doppler's production config), for teams whose environments are named differently.
+ * An environment is production when it matches the name pattern of the settings (default `prod*, production*, prd*, live*` —
+ * `prd` is Doppler's production config) **or** is in the project's own list (picked in its settings), for teams whose
+ * environments are named differently. The project list only ever adds environments: it can't take one off the pattern, so
+ * project state can't switch the guard off.
  */
 object ProdGuard {
     /** Whether [environment] is a production environment for [project]. */
     fun isProduction(project: Project?, environment: String): Boolean {
         val picked = project?.takeIf { !it.isDisposed }?.let { ProjectSecretsSettings.getInstance(it).productionEnvironments() }.orEmpty()
-        if (picked.isNotEmpty() && environment in picked) return true
+        if (environment in picked) return true
         // Environments named `kind:name` (Cloudflare's `worker:api-prod`, `store:…`) match the pattern by their name too
-        return if (picked.isNotEmpty()) false else matches(environment) || (':' in environment && matches(environment.substringAfter(':')))
+        return matches(environment) || (':' in environment && matches(environment.substringAfter(':')))
     }
 
     /** Whether using or changing secrets of [environment] needs a confirmation (production, and the guard is on). */

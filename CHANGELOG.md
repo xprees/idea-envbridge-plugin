@@ -286,6 +286,14 @@
 
 ### Fixed
 
+- **Security: secrets are resolved only for trusted projects.** A repository could commit `.idea/workspace.xml` (with `git add -f`) and so
+  choose what new terminal tabs get (including variable names), turn *Only use the bound project* off, and replace the production
+  pattern with a list that matches nothing, even in a project the user had not trusted. Now launches, terminals (*Load Secrets
+  into Terminal*, *New Terminal Tab with Secrets* and the automatic terminal integration), *Fill .dev.vars*, local Secrets Store
+  seeding, revealing values in the editor and the background key listings do nothing in an untrusted project; user actions say to
+  trust the project first. The project's EnvBridge settings moved out of `.idea/workspace.xml` into the IDE's own workspace file;
+  existing settings are moved once, the first time the project is trusted. A project's production environments now add to the
+  name pattern instead of replacing it
 - **Security: secret names can no longer run commands in a terminal.** *Load Secrets into Terminal* wrote names from the secret
   manager into the file the shell loads without checking them, so a secret named e.g. `A=1;touch x;B` ran a command. Now only
   names made of letters, digits and `_` are written, for every shell. Command Prompt also leaves out values containing `"`. Names

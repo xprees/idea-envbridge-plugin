@@ -153,7 +153,8 @@ possible.
 
 A project is bound to *connection + project + environment + folder*. Sources, highest first:
 
-1. The IDE binding (*Settings › Tools › EnvBridge › Project*), stored in the workspace file (IDs only).
+1. The IDE binding (*Settings › Tools › EnvBridge › Project*), stored in the IDE's own product workspace file (IDs only; see
+   *Untrusted projects* below).
 2. `.infisical.yaml` / `.infisical.json`, looked up like the CLI does (the project directory and its parents, `.yaml` before
    `.json`): `project-id`, `environment`, `secret-path`, `overrides.git-branch`, `general.domain`.
 
@@ -236,6 +237,37 @@ A refused file is never read, followed, replaced or deleted; the action stops be
 The `.dev.vars` merge reads with `NOFOLLOW_LINKS`. `GitIgnore` ignores a linked `.gitignore`, as git does. Edits to a document the
 user has open in an editor (intentions, quick-fixes, *Move File to Secret Manager*) are not checked: they change the text the user
 is looking at.
+
+### Untrusted projects (threat model)
+
+A repository controls more than its source: `.idea/workspace.xml` (ignored by `.idea/.gitignore`, but `git add -f` commits it),
+run configurations, `.env` files, data sources and provider project files all arrive with a clone. Older versions kept the
+project's EnvBridge state (`SecretsForInfisicalProject`: terminal on/off and references, "only use the bound project", the
+production list, the environment and `.env` name overrides) in `.idea/workspace.xml`, and nothing checked Trusted Projects, so a
+hostile repository could choose which of the victim's secrets reach every new terminal tab, with attacker-chosen names, turn the
+bound-project restriction off and switch the production guard off, all in a project the user had refused to trust. The IDE
+itself treats these files as hostile until the project is trusted (safe mode; the terminal's own project environment is
+refused).
+
+- **All resolution requires a trusted project** (`core/resolve/ProjectTrust`, on `TrustedProjects.isProjectTrusted`).
+  `LaunchSecretResolver.resolve` and `fetcher` refuse with `UntrustedProjectException` before anything is read, which covers
+  every launch (`SecretsProgramRunner`, all run-configuration patchers, Docker), terminals, `.env` sync sources and database
+  connections. Entry points check first: user actions (*Load Secrets into Terminal*, *New Terminal Tab with Secrets*, running a
+  configuration, *Fill .dev.vars* with values, seeding the local Secrets Store, revealing or copying a value in the editor) say
+  "trust the project first"; automatic paths (the terminal customizer on every new tab, the `KeysIndex` and `CloudflareIndex`
+  background listings on project open) do nothing and log only a debug line.
+- **Not gated:** browsing in the Secrets tool window (the user picks each node; nothing reaches a process or a file), dialogs
+  opened from it, writes, and settings pages. Values are masked there and only revealed on request.
+- **Project state lives outside the repository.** `ProjectSecretsSettings` (component `EnvBridgeProject`) is stored in
+  `StoragePathMacros.PRODUCT_WORKSPACE_FILE` (`<IDE config>/workspace/<project id>.xml`), which can't be committed. Every field
+  steers resolution, so all of them moved. The old component is read by `LegacyProjectSecretsSettings` only to be migrated: in a
+  trusted project, the first access copies each field that is still at its default, marks the import done (`legacyImported`)
+  and clears the old component, so it leaves `.idea/workspace.xml`. In an untrusted project it is never imported or honoured;
+  a later `workspace.xml` is never imported again. Trusting a project accepts its old state, as it accepts its build scripts.
+  (The product workspace file is keyed by the project ID kept in `workspace.xml`; a repository that fixes that ID still can't
+  put state into the file, only share one with another repository that fixes the same ID.)
+- **The production list is additive.** A project's own production environments are OR-ed with the global name pattern, so
+  project state can mark more environments as production but never take one off the pattern.
 
 ## Caching
 
@@ -2843,6 +2875,7 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
 | Phishing of a device-code style sign-in (Doppler) | The IDE shows the code it asked for and tells the user to approve only if the browser shows the same one; the polling code never leaves the IDE except to Doppler, in a request body; only an `https` sign-in address is opened. |
 | Secret values copied into a committed `.env.example` | *Update .env.example* and the template fix write `KEY=` only, *Create .env from Template…* writes references (binding comments); no template feature reads a secret's value. Templates get no plaintext-secret warnings or binding intentions, so nothing suggests putting a reference or value there. |
 | Repository commits a symbolic link where EnvBridge writes or merges a file (`.env -> .git/config`, `.dev.vars -> ~/.aws/credentials`) | `SafeProjectFiles` refuses a linked file, or one whose folder links out of the project, before reading or writing it; the link is left alone and the user is told. |
+| Untrusted repository steers resolution (committed `.idea/workspace.xml` with terminal references, "only use the bound project" off, an empty production list; run configurations, `.env` files, data sources) | Nothing is resolved for a project that isn't trusted (`ProjectTrust`): launches, terminals, `.dev.vars`, seeding, editor reveals and the background key listings. Project state lives in the IDE's product workspace file, which a repository can't commit; old `workspace.xml` state is imported once, only in a trusted project. The project's production list only adds to the global pattern. |
 | Untrusted repository ships run configurations with references | Running a configuration hands the referenced secrets to its code, as running it with any environment would. References are visible in the run configuration, and the IDE's Trusted Projects mode keeps untrusted projects from running anything. |
 
 ## Milestones

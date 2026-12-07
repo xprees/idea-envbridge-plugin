@@ -19,6 +19,7 @@ import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.resolve.DotEnv
 import cz.xprees.secrets.core.resolve.EnvNames
 import cz.xprees.secrets.core.resolve.ProdGuard
+import cz.xprees.secrets.core.resolve.ProjectTrust
 import cz.xprees.secrets.core.resolve.SecretBindingService
 import cz.xprees.secrets.editor.DotEnvTemplateFiles
 import java.nio.file.Path
@@ -125,7 +126,8 @@ object DevVarsFill {
      * Writes the ticked [rows] into [directory]'s file for [mode] and [env]. Call on the EDT: [confirmPlaintext] and
      * [confirmProduction] ask there (values only), [readValues] reads the source (the dialog runs it under a progress).
      * [addToGitignore]: add `.dev.vars*` to `.gitignore` when the file isn't ignored yet (values only). Refuses, before asking or
-     * reading anything, when the file (or that `.gitignore`) is a symbolic link or outside the project ([SafeProjectFiles]).
+     * reading anything, when the file (or that `.gitignore`) is a symbolic link or outside the project ([SafeProjectFiles]), and
+     * refuses to read values for a project that isn't trusted ([ProjectTrust]).
      */
     fun run(
         project: Project,
@@ -157,6 +159,8 @@ object DevVarsFill {
             }
             return Report(name, written = chosen.map { it.name })
         }
+        // Values are read only for a trusted project (references above are just text)
+        if (!ProjectTrust.isTrusted(project)) return Report(name, refused = ProjectTrust.message())
         if (!confirmPlaintext(chosen.size, name)) return Report(name, refused = SecretsBundle.message("devvars.cancelled"), cancelled = true)
         if (ProdGuard.needsConfirmation(project, source.scope.environment) && !confirmProduction()) {
             return Report(name, refused = SecretsBundle.message("devvars.cancelled"), cancelled = true)

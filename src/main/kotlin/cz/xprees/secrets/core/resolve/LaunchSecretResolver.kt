@@ -43,7 +43,8 @@ class LaunchSecretResolver(private val project: Project) {
      *   `.env.<environment>` file it came from, [cz.xprees.secrets.run.EnvFileReferences.Prepared.variableEnvironments]); wins
      *   over [environment], as an explicit `?env=` would
      *
-     * @throws SecretProviderException listing every problem (fail closed)
+     * @throws SecretProviderException listing every problem (fail closed); [UntrustedProjectException], before anything is
+     *   read, when the project isn't trusted ([ProjectTrust])
      */
     fun resolve(
         plan: EnvResolution.Plan,
@@ -51,6 +52,7 @@ class LaunchSecretResolver(private val project: Project) {
         environment: String? = null,
         variableEnvironments: Map<String, String> = emptyMap(),
     ): EnvResolution.Result {
+        ProjectTrust.check(project)
         val bindings = SecretBindingService.getInstance(project)
         // "Run with environment…" wins over ENVBRIDGE_ENVIRONMENT (or INFISICAL_ENVIRONMENT) on the configuration
         val environmentOverride = environment ?: SecretBindingService.environmentOverride(plan.explicit)
@@ -92,7 +94,10 @@ class LaunchSecretResolver(private val project: Project) {
      *
      * @param environment the launch's environment override ("Run with environment…", else `ENVBRIDGE_ENVIRONMENT`), or null
      */
-    fun fetcher(environment: String?, fresh: Boolean = true): Fetcher = Fetcher(environment, fresh)
+    fun fetcher(environment: String?, fresh: Boolean = true): Fetcher {
+        ProjectTrust.check(project)
+        return Fetcher(environment, fresh)
+    }
 
     /** See [fetcher]. Blocking network I/O: never on the EDT. Values are returned as [SecretEntry]s (masked `toString`). */
     inner class Fetcher internal constructor(private val environment: String?, val fresh: Boolean) {
@@ -118,8 +123,12 @@ class LaunchSecretResolver(private val project: Project) {
             return reference.scope(providerOf(reference).referenceDefaults(binding.connection, reference, defaults))
         }
 
-        /** The secrets of the scope of [reference] (empty when the folder doesn't exist), after the bound-project check. */
+        /**
+         * The secrets of the scope of [reference] (empty when the folder doesn't exist), after the trust check ([ProjectTrust]) and
+         * the bound-project check.
+         */
         fun entries(reference: SecretReference): List<cz.xprees.secrets.core.model.SecretEntry> {
+            ProjectTrust.check(project)
             checkBoundProject(listOf(reference), bindings, ::providerOf)
             val connection = bindingOf(reference).connection
             val scope = scope(reference)

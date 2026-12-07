@@ -10,6 +10,7 @@ import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.resolve.LocalOverrides
+import cz.xprees.secrets.core.resolve.ProjectTrust
 import cz.xprees.secrets.core.resolve.SecretBindingService
 import cz.xprees.secrets.core.resolve.SecretsService
 import cz.xprees.secrets.run.SecretsNotifications
@@ -19,6 +20,8 @@ import cz.xprees.secrets.ui.SecretClipboard
 object SecretValueActions {
     /** Fetches the value of [key] in [environment] (bound one when null) and [folder] (root when null), then calls [then] on the EDT. */
     private fun withValue(project: Project, key: String, environment: String?, folder: String? = null, then: (String) -> Unit) {
+        // The key and the binding come from project files: read for trusted projects only
+        if (!ProjectTrust.isTrusted(project)) return SecretsNotifications.untrusted(project)
         ApplicationManager.getApplication().executeOnPooledThread {
             val outcome = runCatching {
                 val provider = SecretBindingService.getInstance(project).boundProvider() ?: error("No secret manager connection")

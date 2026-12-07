@@ -17,6 +17,8 @@ import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.resolve.EnvResolution
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 import cz.xprees.secrets.core.resolve.ProdGuard
+import cz.xprees.secrets.core.resolve.ProjectTrust
+import cz.xprees.secrets.core.resolve.UntrustedProjectException
 import cz.xprees.secrets.core.resolve.SecretBindingService
 import cz.xprees.secrets.core.settings.ProjectSecretsSettings
 import cz.xprees.secrets.run.SecretsNotifications
@@ -106,9 +108,14 @@ object TerminalSecretsHandoff {
 object TerminalSecrets {
     /**
      * Resolves the project's terminal references (or, when none are set, every secret of the bound environment) in the background,
-     * asks before production-like environments, reports warnings and hands the result to [then] on the EDT.
+     * asks before production-like environments, reports warnings and hands the result to [then] on the EDT. In a project that
+     * isn't trusted ([ProjectTrust]) nothing is fetched and the user is told to trust it first.
      */
     fun fetch(project: Project, then: (EnvResolution.Result) -> Unit) {
+        if (!ProjectTrust.isTrusted(project)) {
+            SecretsNotifications.untrusted(project)
+            return
+        }
         object : Task.Backgroundable(project, SecretsBundle.message("terminal.fetching"), true) {
             private var result: EnvResolution.Result? = null
 
@@ -139,6 +146,7 @@ object TerminalSecrets {
 
             override fun onThrowable(error: Throwable) {
                 if ((error as? SecretProviderException)?.kind == SecretProviderException.Kind.CANCELLED) return
+                if (error is UntrustedProjectException) return SecretsNotifications.untrusted(project)
                 SecretsNotifications.error(project, SecretsBundle.message("terminal.failed"), error.message.orEmpty())
             }
         }.queue()

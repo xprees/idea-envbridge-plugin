@@ -205,8 +205,12 @@ class KeysIndex(private val project: Project) : Disposable {
         }
     }
 
-    /** Off the EDT. Null when nothing is bound or the account is signed out. */
+    /**
+     * Off the EDT. Null when nothing is bound, the account is signed out or the project isn't trusted ([ProjectTrust]: its
+     * binding may come from the repository, and this runs on its own as soon as the project opens).
+     */
     private fun load(): Snapshot? {
+        if (!ProjectTrust.allowsBackground(project, "key index")) return null
         val provider = SecretBindingService.getInstance(project).boundProvider() ?: return null
         val binding = runCatching { SecretBindingService.getInstance(project).binding(provider) }.getOrNull() ?: return null
         val projectId = binding.projectId ?: return null
