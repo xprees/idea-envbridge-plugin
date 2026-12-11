@@ -373,8 +373,9 @@ edit, so the values are the current ones.
   them out) only the environment changes, like the status bar switcher (the folder stays). In another project or connection the
   user is asked first (*Bind this project to Shop / Staging?*); then connection, project and environment change together and the
   folder is reset. A production environment (the prod guard, see the status bar below) asks first in both cases (one question: the bind
-  question says it), unless the guard is off. The status bar switcher goes through the same code (`ui/EnvironmentSwitch`), so it
-  asks for production too. Nothing happens for the environment already in use. Providers that can't be bound (Cloudflare,
+  question says it), unless the guard is off. The status bar switcher and the missing-secret inspection's *Switch to environment*
+  quick-fix go through the same code (`ui/EnvironmentSwitch`), so they ask for production too: every user action that changes the
+  environment does (the settings page's binding form is the exception: it is the binding itself, applied as a whole). Nothing happens for the environment already in use. Providers that can't be bound (Cloudflare,
   write-only) keep the plain double-click (expand). The binding is the IDE's own, in the product workspace file
   (`ProjectSecretsSettings.update`, which fires `BINDING_TOPIC`); a project file is never written.
 - The double-click must not also expand or collapse the environment: `DefaultTreeUI` toggles a node on the press (or release)

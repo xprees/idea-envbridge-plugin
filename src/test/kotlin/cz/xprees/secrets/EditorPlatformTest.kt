@@ -5,6 +5,9 @@ import com.intellij.codeInsight.hints.declarative.InlayHintsProviderFactory
 import com.intellij.execution.process.NopProcessHandler
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.fileTypes.PlainTextLanguage
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.TestDialog
+import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import cz.xprees.secrets.core.auth.CredentialVault
 import cz.xprees.secrets.core.model.SecretConnection
@@ -46,6 +49,7 @@ class EditorPlatformTest : BasePlatformTestCase() {
 
     override fun tearDown() {
         try {
+            TestDialogManager.setTestDialog(TestDialog.DEFAULT)
             CredentialVault.removeAll(connection.id, listOf(InfisicalAuthMethods.OPTION_CLIENT_SECRET))
             SecretsAppSettings.getInstance().setConnections(emptyList())
             mock.close()
@@ -82,6 +86,35 @@ class EditorPlatformTest : BasePlatformTestCase() {
         assertThat(warnings).hasSize(2)
         assertThat(warnings).anySatisfy { assertThat(it).contains("NOPE").contains("dev") }
         assertThat(warnings).anySatisfy { assertThat(it).contains("PROD_ONLY").contains("prod") }
+    }
+
+    fun `test switching to production from the quick-fix asks first`() {
+        myFixture.enableInspections(MissingSecretInspection::class.java)
+        myFixture.configureByText("config.txt", "C=process.env.PROD_ONLY\n")
+        val fix = myFixture.getAllQuickFixes().single { it.text == "Switch to environment 'prod'" }
+        val asked = mutableListOf<String>()
+
+        TestDialogManager.setTestDialog { message -> asked += message; Messages.CANCEL }
+        myFixture.launchAction(fix)
+        assertThat(asked).hasSize(1)
+        assertThat(asked.single()).contains("prod")
+        assertThat(ProjectSecretsSettings.getInstance(project).state.environment).isEqualTo("dev")
+
+        TestDialogManager.setTestDialog { message -> asked += message; Messages.OK }
+        myFixture.launchAction(fix)
+        assertThat(asked).hasSize(2)
+        assertThat(ProjectSecretsSettings.getInstance(project).state.environment).isEqualTo("prod")
+    }
+
+    fun `test switching to another environment from the quick-fix does not ask`() {
+        ProjectSecretsSettings.getInstance(project).update { environment = "prod" }
+        assertNotNull(KeysIndex.getInstance(project).refreshNow())
+        myFixture.enableInspections(MissingSecretInspection::class.java)
+        myFixture.configureByText("config.txt", "C=process.env.API_KEY\n")
+        val fix = myFixture.getAllQuickFixes().single { it.text == "Switch to environment 'dev'" }
+        // TestDialog.DEFAULT fails the test on any dialog
+        myFixture.launchAction(fix)
+        assertThat(ProjectSecretsSettings.getInstance(project).state.environment).isEqualTo("dev")
     }
 
     fun `test secrets are annotated with their environments`() {

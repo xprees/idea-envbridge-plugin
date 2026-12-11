@@ -7,8 +7,8 @@
 - **Switch environments from the tool window.** Double-click an environment (or *Use This Environment* in its context menu) to
   bind the project to it, so references, run configurations and terminals read it. In the bound project it switches right away;
   in another project or connection it asks *Bind this project to <project> / <environment>?* first and changes connection,
-  project and environment together. Switching to a production environment asks first, in the tool window and the status bar
-  alike. The double-click no longer expands the environment, and the environment in use is marked *in use*
+  project and environment together. Switching to a production environment asks first, in the tool window, the status bar and
+  the missing-secret inspection's *Switch to environment* quick-fix alike. The double-click no longer expands the environment, and the environment in use is marked *in use*
 - **Create, rename and delete environments where the secret manager allows it.** *New Environment…* is offered only for
   providers that can create environments (Infisical, Doppler branch configs, AWS Secrets Manager, Vault with an environment
   layout), and New / Alt+Insert on a project creates an environment instead of a secret. *Edit Environment…* (also F4 and

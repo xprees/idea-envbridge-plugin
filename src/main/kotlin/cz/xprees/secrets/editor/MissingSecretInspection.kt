@@ -10,7 +10,7 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiFile
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.resolve.EnvReferences
-import cz.xprees.secrets.core.settings.ProjectSecretsSettings
+import cz.xprees.secrets.ui.EnvironmentSwitch
 
 /**
  * Reports secrets that the bound environment doesn't have:
@@ -46,7 +46,10 @@ class MissingSecretInspection : LocalInspectionTool() {
     }
 }
 
-/** Binds the IDE project to another environment. */
+/**
+ * Binds the IDE project to another environment, through the same path as the status bar and the tool window, so a production
+ * environment asks first.
+ */
 private class SwitchEnvironmentFix(private val environment: String) : LocalQuickFix {
     override fun getFamilyName(): String = SecretsBundle.message("inspection.fix.switch.family")
 
@@ -55,6 +58,6 @@ private class SwitchEnvironmentFix(private val environment: String) : LocalQuick
     override fun startInWriteAction(): Boolean = false
 
     override fun applyFix(project: Project, descriptor: ProblemDescriptor) {
-        ProjectSecretsSettings.getInstance(project).update { this.environment = this@SwitchEnvironmentFix.environment }
+        EnvironmentSwitch.switchEnvironment(project, environment)
     }
 }
