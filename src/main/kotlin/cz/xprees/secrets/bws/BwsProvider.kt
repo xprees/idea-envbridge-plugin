@@ -56,6 +56,7 @@ class BwsProvider : SecretProvider {
 
     // Secrets Manager has no environments: a project's one environment is not something users switch between
     override val switchesEnvironments: Boolean get() = false
+    // ... so none can be created, renamed or deleted either: the environment actions stay off (SecretProvider defaults)
 
     override val referenceScheme: String = BwsGrammar.SCHEME
     override val referenceGrammar: ReferenceGrammar get() = BwsGrammar

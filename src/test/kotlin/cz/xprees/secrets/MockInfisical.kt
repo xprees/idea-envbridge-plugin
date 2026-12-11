@@ -32,6 +32,16 @@ class MockInfisical : AutoCloseable {
     /** Environments created through the API: slug -> name. The project listing includes them. */
     val createdEnvironments = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    /** The project's environments as listed, in order: ID -> (slug, name). Creations, renames and deletions change it. */
+    val environments: MutableMap<String, Pair<String, String>> =
+        java.util.Collections.synchronizedMap(linkedMapOf("e1" to ("dev" to "Development"), "e2" to ("prod" to "Production")))
+
+    /** Environments changed through the API: "ID:old slug->new slug:new name". */
+    val renamedEnvironments = CopyOnWriteArrayList<String>()
+
+    /** Environments deleted through the API, by ID. */
+    val deletedEnvironments = CopyOnWriteArrayList<String>()
+
     /** Tags sent with writes (`tagIds`): "env:path:KEY" -> IDs. */
     val tagWrites = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 
@@ -168,9 +178,28 @@ class MockInfisical : AutoCloseable {
         if (request.method == "POST" && request.path == "/api/v1/projects/p1/environments") {
             val json = com.google.gson.JsonParser.parseString(body).asJsonObject
             val slug = json.get("slug").asString
-            if (slug in listOf("dev", "prod") || createdEnvironments.containsKey(slug)) return respond(exchange, 400, """{"message":"Environment with slug '$slug' already exist"}""")
+            if (synchronized(environments) { environments.values.any { it.first == slug } }) return respond(exchange, 400, """{"message":"Environment with slug '$slug' already exist"}""")
             createdEnvironments[slug] = json.get("name").asString
+            environments["e-$slug"] = slug to json.get("name").asString
             return respond(exchange, 200, """{"message":"ok","projectId":"p1","environment":{"id":"e-$slug","name":"${json.get("name").asString}","slug":"$slug","position":3}}""")
+        }
+        if ((request.method == "PATCH" || request.method == "DELETE") && request.path.startsWith("/api/v1/projects/p1/environments/")) {
+            val id = URLDecoder.decode(request.path.removePrefix("/api/v1/projects/p1/environments/"), StandardCharsets.UTF_8)
+            val (oldSlug, oldName) = environments[id] ?: return respond(exchange, 404, """{"message":"Environment with id '$id' not found"}""")
+            if (request.method == "DELETE") {
+                environments.remove(id)
+                deletedEnvironments += id
+                return respond(exchange, 200, """{"message":"ok","projectId":"p1","environment":{"id":"$id","name":"$oldName","slug":"$oldSlug","position":1}}""")
+            }
+            val json = com.google.gson.JsonParser.parseString(body).asJsonObject
+            val slug = json.get("slug")?.asString ?: oldSlug
+            val name = json.get("name")?.asString ?: oldName
+            if (synchronized(environments) { environments.any { (other, env) -> other != id && env.first == slug } }) {
+                return respond(exchange, 400, """{"message":"Environment with slug '$slug' already exist"}""")
+            }
+            environments[id] = slug to name
+            renamedEnvironments += "$id:$oldSlug->$slug:$name"
+            return respond(exchange, 200, """{"message":"ok","projectId":"p1","environment":{"id":"$id","name":"$name","slug":"$slug","position":1}}""")
         }
         if (request.method == "POST" && request.path.startsWith("/api/v2/secret-rotations/") && request.path.endsWith("/rotate-secrets")) {
             if (rotateForbidden) return respond(exchange, 403, """{"message":"You are not allowed to rotate secrets"}""")
@@ -194,11 +223,12 @@ class MockInfisical : AutoCloseable {
                 )
             }
             "/api/v1/projects" -> {
-                val extra = createdEnvironments.entries.joinToString("") { (slug, name) -> """,{"name":"$name","slug":"$slug","id":"e-$slug"}""" }
+                val listed = synchronized(environments) { environments.entries.toList() }
+                    .joinToString(",") { (id, env) -> """{"name":"${env.second}","slug":"${env.first}","id":"$id"}""" }
                 respond(
                     exchange, 200,
                     """{"projects":[{"id":"p1","_id":"p1","name":"Shop","slug":"shop","type":"secret-manager","orgId":"o",
-                       "environments":[{"name":"Development","slug":"dev","id":"e1"},{"name":"Production","slug":"prod","id":"e2"}$extra]}]}""",
+                       "environments":[$listed]}]}""",
                 )
             }
 

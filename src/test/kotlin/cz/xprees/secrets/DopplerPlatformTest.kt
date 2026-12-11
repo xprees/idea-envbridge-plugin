@@ -406,6 +406,57 @@ class DopplerPlatformTest : BasePlatformTestCase() {
             .hasMessageContaining("start with their environment")
     }
 
+    fun `test environments and branch configs are renamed and deleted through their own endpoints`() {
+        val connection = personal()
+        val service = SecretsService.getInstance()
+        fun environments() = service.projects(connection).single { it.id == "backend" }.environments
+        // A branch config: renamed with the configs API, keeping its environment's prefix
+        val personal = environments().single { it.slug == "dev_personal" }
+        assertThat(personal.branchOf).isEqualTo("dev")
+        val renamedBranch = service.renameEnvironment(connection, "backend", personal, "ignored", "dev-mine")
+        assertThat(renamedBranch.slug).isEqualTo("dev_mine")
+        assertThat(renamedBranch.branchOf).isEqualTo("dev")
+        mock.requests.last { it.path == "/v3/configs/config" }.let {
+            assertThat(it.method).isEqualTo("POST")
+            assertThat(it.query).containsEntry("project", "backend").containsEntry("config", "dev_personal")
+            assertThat(JsonParser.parseString(it.body).asJsonObject.get("name").asString).isEqualTo("dev_mine")
+        }
+        assertThatThrownBy { service.renameEnvironment(connection, "backend", renamedBranch, "", "stg_mine") }.hasMessageContaining("dev_<name>")
+
+        // A root config is its environment: renamed with the environments API (its branch configs follow)
+        val stg = environments().single { it.slug == "stg" }
+        val renamedRoot = service.renameEnvironment(connection, "backend", stg, "Staging", "staging")
+        assertThat(renamedRoot.slug).isEqualTo("staging")
+        mock.requests.last { it.path == "/v3/environments/environment" }.let {
+            assertThat(it.method).isEqualTo("PUT")
+            val body = JsonParser.parseString(it.body).asJsonObject
+            assertThat(body.get("project").asString).isEqualTo("backend")
+            assertThat(body.get("environment").asString).isEqualTo("stg")
+            assertThat(body.get("slug").asString).isEqualTo("staging")
+            assertThat(body.has("name")).describedAs("a config has no display name to send").isFalse()
+        }
+        assertThat(environments().map { it.slug }).contains("staging", "dev_mine").doesNotContain("stg", "dev_personal")
+
+        // Deleting: a branch config alone, a root config with its whole environment
+        service.deleteEnvironment(connection, "backend", environments().single { it.slug == "dev_mine" })
+        mock.requests.last { it.path == "/v3/configs/config" }.let {
+            assertThat(it.method).isEqualTo("DELETE")
+            assertThat(it.query).containsEntry("config", "dev_mine")
+        }
+        service.deleteEnvironment(connection, "backend", environments().single { it.slug == "staging" })
+        mock.requests.last { it.path == "/v3/environments/environment" }.let {
+            assertThat(it.method).isEqualTo("DELETE")
+            assertThat(it.query).containsEntry("project", "backend").containsEntry("environment", "staging")
+        }
+        assertThat(environments().map { it.slug }).containsExactly("dev", "prd")
+
+        SecretsAppSettings.getInstance().state.readOnly = true
+        val writes = mock.requests.count { it.method != "GET" }
+        assertThatThrownBy { service.deleteEnvironment(connection, "backend", environments().first()) }.hasMessageContaining("Read-only")
+        assertThatThrownBy { service.renameEnvironment(connection, "backend", environments().first(), "", "x") }.hasMessageContaining("Read-only")
+        assertThat(mock.requests.count { it.method != "GET" }).isEqualTo(writes)
+    }
+
     fun `test launches resolve doppler references against the bound project and config`() {
         val connection = personal()
         ProjectSecretsSettings.getInstance(project).update {

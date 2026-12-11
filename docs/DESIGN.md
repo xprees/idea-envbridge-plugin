@@ -17,7 +17,7 @@ Status: agreed plan (grill session, 2026-11-19). Milestones M1–M4 below; this 
 - **Modular**: Infisical is the first implementation of a provider interface, so other secret managers can be added later.
 - IntelliJ Platform **2026.1+**, every IDE (IDEA, WebStorm, PyCharm, GoLand, Rider, DataGrip, …).
 
-Non-goals for v1: deleting secrets, syncing secrets to files. Creating and editing secrets and creating environments are the only writes, always on an explicit user action (*New Secret…*, *Edit Secret…*, *Extract Value to Secret Manager…*, *Move File to Secret Manager…*, *New Environment…*), through `SecretsClient.createSecret` / `updateSecret` / `createEnvironment`, all guarded by `SecretsService` so the *Read-only* setting holds everywhere (later also moving and deleting secrets and, for AWS Secrets Manager, *Rotate Now…* through `rotateSecret`, guarded the same way).
+Non-goals for v1: deleting secrets, syncing secrets to files. Creating and editing secrets and creating environments are the only writes, always on an explicit user action (*New Secret…*, *Edit Secret…*, *Extract Value to Secret Manager…*, *Move File to Secret Manager…*, *New Environment…*), through `SecretsClient.createSecret` / `updateSecret` / `createEnvironment`, all guarded by `SecretsService` so the *Read-only* setting holds everywhere (later also moving and deleting secrets, renaming and deleting environments through `renameEnvironment` / `deleteEnvironment` (*Edit Environment…*, *Delete Environment…*) and, for AWS Secrets Manager, *Rotate Now…* through `rotateSecret`, guarded the same way).
 
 ## Identity and licensing
 
@@ -366,6 +366,49 @@ edit, so the values are the current ones.
 - *Run configuration preview* (dry run): pick a run configuration and see the final variables it would receive and where each
   comes from (explicit, reference, scope), values masked.
 
+### Switching, creating and editing environments
+
+- **Double-click an environment** (or *Use This Environment* in its context menu) to bind the project to it: what references,
+  run configurations and terminals read. Within the bound project (same connection and project, as `SecretBindingService` works
+  them out) only the environment changes, like the status bar switcher (the folder stays). In another project or connection the
+  user is asked first (*Bind this project to Shop / Staging?*); then connection, project and environment change together and the
+  folder is reset. A production environment (the prod guard, see the status bar below) asks first in both cases (one question: the bind
+  question says it), unless the guard is off. The status bar switcher goes through the same code (`ui/EnvironmentSwitch`), so it
+  asks for production too. Nothing happens for the environment already in use. Providers that can't be bound (Cloudflare,
+  write-only) keep the plain double-click (expand). The binding is the IDE's own, in the product workspace file
+  (`ProjectSecretsSettings.update`, which fires `BINDING_TOPIC`); a project file is never written.
+- The double-click must not also expand or collapse the environment: `DefaultTreeUI` toggles a node on the press (or release)
+  whose click count is the tree's toggle count, before the panel's listener sees the click. The tree's `processMouseEvent`
+  consumes the second press and release on a bindable environment, which `BasicTreeUI`'s handler then ignores
+  (`SwingUtilities2.shouldIgnore`); every other node still expands on a double-click. After the switch the tree is built again
+  (`BINDING_TOPIC`) and the environment is selected, left collapsed. The environment in use is bold with *in use* after it.
+- **Capabilities** (SPI, default off): `SecretProvider.canCreateEnvironments`, `canRenameEnvironments`, `canDeleteEnvironments`,
+  each refinable per connection and project (`canCreateEnvironments(connection, projectId)`, …), and `environmentsHaveNames`
+  (whether an environment has a display name besides its slug). The writes are `SecretsClient.createEnvironment`,
+  `renameEnvironment(projectId, environment, name, slug)` and `deleteEnvironment(projectId, environment)`, through
+  `SecretsService` (*Read-only*, cache invalidation) like every write.
+
+  | Provider | Create | Rename | Delete | Why |
+  |---|---|---|---|---|
+  | Infisical | yes | yes | yes | `POST` / `PATCH` / `DELETE /api/v1/projects/{id}/environments[/{envId}]` (the current API; the deprecated `/api/v1/workspace/…` paths are the same calls). Delete is a soft delete on current instances (restorable for a grace period; `hardDelete` isn't sent). Off over OAuth (`secrets:read`) |
+  | Doppler | yes (branch configs) | yes | yes | Root configs are environments: `PUT /v3/environments/environment` (`project`, `environment`, `slug` in the body) and `DELETE /v3/environments/environment?project&environment` (all its configs). Branch configs: `POST /v3/configs/config?project&config` with `name`, `DELETE /v3/configs/config?project&config`. Paths and shapes as the Doppler CLI sends them (`pkg/http/api.go`). A config has no display name (`environmentsHaveNames` false) |
+  | AWS Secrets Manager | yes | no | no | An environment is part of secret names (name layout): renaming or deleting one means re-creating or deleting every secret |
+  | Vault / OpenBao | with an environment layout | no | no | An environment is a path segment: renaming or deleting it means moving or deleting every secret under it. Namespaces are an administrator's job |
+  | 1Password, Bitwarden, Bitwarden Secrets Manager | no | no | no | No environments (one fixed one) |
+  | Cloudflare | no | no | no | Its "environments" are stores and Workers, managed in Cloudflare |
+
+- *New Environment…* is listed only where the provider can create one. With a project itself selected (it has no folder for a
+  secret), the toolbar's New and Alt+Insert create an environment instead of a secret (the action shows *New Environment…*),
+  where the provider can; elsewhere they create a secret as before. The context menu keeps both entries.
+- *Edit Environment…* (context menu; F4 and Shift+F6 on an environment, which on a secret edit the secret): name and slug. While
+  the slug differs, the dialog warns that whatever names the old slug breaks (references such as `infisical://dev:KEY`, other
+  projects' and machines' bindings, run configurations, project files, CI). This project's IDE binding follows a renamed slug, and
+  so does its list of production environments (`EnvironmentSwitch.environmentRenamed`); references in files aren't rewritten
+  (`ReferenceUpdater` rewrites per key, not per environment, and a reference without an environment can't be told apart). A
+  production environment (old or new slug) asks once more.
+- *Delete Environment…* (context menu): refused for the environment in use (switch first); otherwise the user types its slug to
+  confirm, and production asks once more.
+
 ## Secret metadata: tags, rotation, reminders, custom metadata
 
 Generic model (see the SPI list): `SecretMetadata` on environments (AWS: one AWS secret is one environment), on secrets
@@ -508,7 +551,8 @@ Kotlin, JavaScript/TypeScript, Python, Go, YAML, Properties, XML, Shell, `.env`,
 - Status bar widget: bound project and environment, with a quick switcher. Environments matching the *prod guard* pattern
   (default `prod*`) are shown in red and ask for confirmation before a launch. The pattern is matched against the whole name and
   against each token of it (split on `- _ . : /`), so `api-production` and `worker:api-prod` match `prod*`; a token is matched
-  whole, so `preprod` doesn't.
+  whole, so `preprod` doesn't. Picking a production environment in the switcher asks first (as the tool window's double-click
+  does, `EnvironmentSwitch`).
 - *Run with environment…*: run a configuration once against another environment without editing it.
 - Environment coverage and comparison: which environments define a key, and a keys-only diff of two environments.
 - Personal overrides: Infisical personal overrides are honoured (`includePersonalOverrides`).

@@ -103,6 +103,11 @@ class VaultProvider : SecretProvider {
     /** A secret path's `custom_metadata` (KV v2): read when the user hovers over its field or folder, never while listing. */
     override fun hasSecretDetails(connection: SecretConnection, entry: SecretEntry?): Boolean = true
 
+    // Only a project of an environment layout gets environments (a path segment, remembered until it holds a secret); namespaces
+    // are an administrator's job. Renaming or deleting one would mean moving or deleting every secret under the path: not offered.
+    override fun canCreateEnvironments(connection: SecretConnection, projectId: String): Boolean =
+        VaultEnvironmentLayout.isSet(connection) && VaultLayoutProject.isLayoutId(projectId)
+
     /**
      * Only the bound secret path and what is below it: walking a whole mount costs a request per path (up to
      * [VaultClient.MAX_RECURSIVE_PATHS]), and a mount's root holds no fields, so no namespace's root is read. With an

@@ -36,6 +36,10 @@ class AwsSecretsManagerProvider : SecretProvider {
 
     override fun defaultEnvironment(connection: SecretConnection): String = "dev"
 
+    // A new environment is a new secret named by the name layout. Renaming or deleting one would mean renaming (re-creating)
+    // or deleting every secret whose name holds it: not offered.
+    override val canCreateEnvironments: Boolean get() = true
+
     override fun createClient(connection: SecretConnection): SecretsClient = AwsClient(connection)
 
     /**

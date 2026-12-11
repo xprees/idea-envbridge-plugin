@@ -259,6 +259,26 @@ class SecretsService {
         return client(connection).createEnvironment(projectId, name, slug).also { invalidate(connection.id) }
     }
 
+    /** Renames an environment (see [SecretsClient.renameEnvironment]) and forgets the connection's cached values. Off the EDT. */
+    fun renameEnvironment(connection: SecretConnection, projectId: String, environment: ProviderEnvironment, name: String, slug: String): ProviderEnvironment {
+        checkWritesAllowed(connection)
+        try {
+            return client(connection).renameEnvironment(projectId, environment, name, slug)
+        } finally {
+            invalidate(connection.id)
+        }
+    }
+
+    /** Deletes an environment (see [SecretsClient.deleteEnvironment]) and forgets the connection's cached values. Off the EDT. */
+    fun deleteEnvironment(connection: SecretConnection, projectId: String, environment: ProviderEnvironment) {
+        checkWritesAllowed(connection)
+        try {
+            client(connection).deleteEnvironment(projectId, environment)
+        } finally {
+            invalidate(connection.id)
+        }
+    }
+
     /** Forgets cached values of one connection (after sign-in/out) or of all. */
     fun invalidate(connectionId: String? = null) {
         // First, so a read in flight sees the change before or after its write (see cacheIfCurrent)

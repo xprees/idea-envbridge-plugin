@@ -50,6 +50,13 @@ class DopplerProvider : SecretProvider {
 
     override fun createClient(connection: SecretConnection): SecretsClient = DopplerClient(connection)
 
+    // New environments are branch configs; root configs (environments) are renamed and deleted through the environments API,
+    // branch configs through the configs API. A config has only its name: no display name to edit.
+    override val canCreateEnvironments: Boolean get() = true
+    override val canRenameEnvironments: Boolean get() = true
+    override val canDeleteEnvironments: Boolean get() = true
+    override val environmentsHaveNames: Boolean get() = false
+
     /**
      * Root configs and the bound one (branch and personal configs are [ProviderEnvironment.branchOf] their environment, so the
      * default leaves them out), and no folder listing: a config is flat, so it would read the bound config a second time.
@@ -341,6 +348,38 @@ class DopplerClient(private val connection: SecretConnection) : SecretsClient {
         return ProviderEnvironment(slug = created.name, name = displayName(created), branchOf = branchOf(created))
     }
 
+    /**
+     * A root config is its environment: renamed with the environment API (its branch configs follow Doppler's rules). A branch
+     * config keeps its environment's prefix (`dev_new`, or `dev-new` written with hyphens). [name] is not used.
+     */
+    override fun renameEnvironment(projectId: String, environment: ProviderEnvironment, name: String, slug: String): ProviderEnvironment {
+        val branchOf = environment.branchOf
+        if (branchOf == null) {
+            val newSlug = slug.trim().lowercase()
+            if (!ENVIRONMENT_SLUG.matches(newSlug)) {
+                throw SecretProviderException(Kind.CONFIGURATION, "'$slug' isn't a valid Doppler environment slug (lowercase letters, digits, - and _)")
+            }
+            auth.withToken { api.renameEnvironment(it, projectId, environment.slug, newSlug) }
+            return ProviderEnvironment(slug = newSlug, name = newSlug)
+        }
+        val configName = slug.trim().lowercase().replace('-', '_')
+        if (!configName.startsWith(branchOf + "_") || !CONFIG_NAME.matches(configName)) {
+            throw SecretProviderException(Kind.CONFIGURATION, "A config of $branchOf must be named ${branchOf}_<name> (lowercase letters, digits, _)")
+        }
+        auth.withToken { api.renameConfig(it, projectId, environment.slug, configName) }
+        val renamed = DopplerApi.Config(name = configName, environment = branchOf, root = false, locked = false)
+        return ProviderEnvironment(slug = configName, name = displayName(renamed), branchOf = branchOf)
+    }
+
+    /** A root config: its whole environment, branch configs included. A branch config: only that config. */
+    override fun deleteEnvironment(projectId: String, environment: ProviderEnvironment) {
+        if (environment.branchOf == null) {
+            auth.withToken { api.deleteEnvironment(it, projectId, environment.slug) }
+        } else {
+            auth.withToken { api.deleteConfig(it, projectId, environment.slug) }
+        }
+    }
+
     // ---- Helpers -----------------------------------------------------------------------------------------------------
 
     private fun existing(scope: SecretScope): Map<String, DopplerApi.Secret> =
@@ -392,6 +431,7 @@ class DopplerClient(private val connection: SecretConnection) : SecretsClient {
         val SECRET_NAME = Regex("[A-Z_][A-Z0-9_]*")
 
         private val CONFIG_NAME = Regex("[a-z0-9]+(?:_[a-z0-9]+)+")
+        private val ENVIRONMENT_SLUG = Regex("[a-z0-9][a-z0-9_-]*")
 
         fun checkName(key: String) {
             if (!SECRET_NAME.matches(key)) {

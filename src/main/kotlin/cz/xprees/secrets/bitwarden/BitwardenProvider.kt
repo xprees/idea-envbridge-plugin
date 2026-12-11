@@ -43,6 +43,7 @@ class BitwardenProvider : SecretProvider {
 
     // The vault's single environment is not something users switch between
     override val switchesEnvironments: Boolean get() = false
+    // ... nor one that can be created, renamed or deleted: the environment actions stay off (SecretProvider defaults)
 
     override val referenceScheme: String = "bw"
     override val referenceGrammar: ReferenceGrammar get() = BitwardenGrammar

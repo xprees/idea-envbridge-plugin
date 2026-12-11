@@ -176,6 +176,39 @@ class DopplerApi(val http: DopplerHttp) {
         return Config(name = name, environment = environment, root = false, locked = false)
     }
 
+    /**
+     * Renames the environment [environment] of [project] to [slug] (`PUT /v3/environments/environment`, as the Doppler CLI's
+     * `environments rename` sends it). Its root config is the environment, so it takes the new slug.
+     */
+    fun renameEnvironment(token: String, project: String, environment: String, slug: String) {
+        val body = JsonObject().apply {
+            addProperty("project", project)
+            addProperty("environment", environment)
+            addProperty("slug", slug)
+        }.toString()
+        val response = http.send("PUT", "/v3/environments/environment", token, json = body)
+        if (!response.isSuccess) throw DopplerHttp.failure(response, "Renaming environment $environment in $project")
+    }
+
+    /** Deletes the environment [environment] of [project] with all its configs (`DELETE /v3/environments/environment`). */
+    fun deleteEnvironment(token: String, project: String, environment: String) {
+        val response = http.send("DELETE", "/v3/environments/environment", token, mapOf("project" to project, "environment" to environment))
+        if (!response.isSuccess) throw DopplerHttp.failure(response, "Deleting environment $environment in $project")
+    }
+
+    /** Renames the branch config [config] of [project] to [name] (`POST /v3/configs/config`; root configs can't be renamed). */
+    fun renameConfig(token: String, project: String, config: String, name: String) {
+        val body = JsonObject().apply { addProperty("name", name) }.toString()
+        val response = http.send("POST", "/v3/configs/config", token, mapOf("project" to project, "config" to config), json = body)
+        if (!response.isSuccess) throw DopplerHttp.failure(response, "Renaming config $config in $project")
+    }
+
+    /** Deletes the branch config [config] of [project] (`DELETE /v3/configs/config`; root configs can't be deleted). */
+    fun deleteConfig(token: String, project: String, config: String) {
+        val response = http.send("DELETE", "/v3/configs/config", token, mapOf("project" to project, "config" to config))
+        if (!response.isSuccess) throw DopplerHttp.failure(response, "Deleting config $config in $project")
+    }
+
     // ---- Secrets -----------------------------------------------------------------------------------------------------
 
     /**

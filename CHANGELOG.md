@@ -4,6 +4,18 @@
 
 ### Added
 
+- **Switch environments from the tool window.** Double-click an environment (or *Use This Environment* in its context menu) to
+  bind the project to it, so references, run configurations and terminals read it. In the bound project it switches right away;
+  in another project or connection it asks *Bind this project to <project> / <environment>?* first and changes connection,
+  project and environment together. Switching to a production environment asks first, in the tool window and the status bar
+  alike. The double-click no longer expands the environment, and the environment in use is marked *in use*
+- **Create, rename and delete environments where the secret manager allows it.** *New Environment…* is offered only for
+  providers that can create environments (Infisical, Doppler branch configs, AWS Secrets Manager, Vault with an environment
+  layout), and New / Alt+Insert on a project creates an environment instead of a secret. *Edit Environment…* (also F4 and
+  Shift+F6 on an environment) changes an Infisical environment's name and slug or a Doppler environment's or config's name,
+  warning that a new slug breaks references to the old one; this project's binding follows. *Delete Environment…* asks for the
+  slug to be typed, asks again for production and refuses the environment in use. *Read-only* turns them off. AWS and Vault
+  environments are parts of secret names and paths, so they aren't renamed or deleted
 - **Cloudflare (write-only).** A new provider for **Secrets Store** and **Workers secrets**: the tool window lists your
   accounts, their stores and Workers, and each secret's name, scopes, comment and dates (Cloudflare never returns values, so none
   are shown). Create secrets, set a new value (*Edit Secret…*: an empty value keeps the current one), change a store secret's

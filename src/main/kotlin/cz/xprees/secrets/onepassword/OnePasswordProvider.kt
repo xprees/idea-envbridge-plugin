@@ -37,6 +37,7 @@ class OnePasswordProvider : SecretProvider {
     override val icon: Icon get() = SecretsIcons.PROVIDER
     // A namespace / the single environment is account structure, not a selection users switch
     override val switchesEnvironments: Boolean get() = false
+    // ... and nothing that can be created, renamed or deleted: the environment actions stay off (SecretProvider defaults)
 
     override val referenceScheme: String = "op"
     override val referenceGrammar: ReferenceGrammar get() = OnePasswordGrammar

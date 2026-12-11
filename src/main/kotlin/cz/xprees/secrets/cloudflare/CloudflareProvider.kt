@@ -51,6 +51,7 @@ class CloudflareProvider : SecretProvider {
 
     // Stores and Workers are fixed account structure, not something users switch between
     override val switchesEnvironments: Boolean get() = false
+    // Its environments are secrets stores and Workers, created and removed in Cloudflare: the environment actions stay off
     override val supportsWrites: Boolean get() = true
     override val readsValues: Boolean get() = false
 
