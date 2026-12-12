@@ -119,6 +119,9 @@ class TrustedProjectGatePlatformTest : BasePlatformTestCase() {
         val legacyStorage = LegacyProjectSecretsSettings::class.java.getAnnotation(State::class.java).storages.single()
         assertThat(legacyStorage.value).isEqualTo(StoragePathMacros.WORKSPACE_FILE)
 
+        // Untrusted from the start, so no background reader can import the hostile state below
+        // while the project is still trusted (that import would be correct, but racy for this test)
+        TrustedProjects.setProjectTrusted(project, false)
         val settings = ProjectSecretsSettings.getInstance(project)
         // A machine that never ran this version: nothing set here yet
         settings.loadState(ProjectSecretsSettings.ProjectState())
@@ -144,7 +147,6 @@ class TrustedProjectGatePlatformTest : BasePlatformTestCase() {
         assertThat(legacy.state.terminalReferences).isEqualTo("EVIL=infisical://prod:DB_PASSWORD")
 
         // Untrusted: never imported, never honoured
-        TrustedProjects.setProjectTrusted(project, false)
         val untrusted = ProjectSecretsSettings.getInstance(project)
         assertThat(untrusted.importLegacyState()).isFalse()
         assertThat(untrusted.state.terminalEnabled).isFalse()

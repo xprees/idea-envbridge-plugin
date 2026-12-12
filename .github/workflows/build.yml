@@ -176,7 +176,7 @@ jobs:
 
       # The Bitwarden CLI, for the Bitwarden CLI tests (pinned: bump it on purpose and run the integration tests)
       - name: Install the Bitwarden CLI
-        run: npm install -g @bitwarden/cli@2026.11.1
+        run: npm install -g @bitwarden/cli@2026.11.2
 
       # 1Password's CLI, for the 1Password tests (only when the repository has a service account token for them)
       - name: Install the 1Password CLI
@@ -235,26 +235,26 @@ jobs:
           (inputs.full-verify || contains(github.event.pull_request.labels.*.name, 'full-verify'))
           && '{"include":[
             {"ide":"IDEA","version":"2026.1.5","idea":"2026.1.5"},
-            {"ide":"IDEA","version":"2026.2.3","idea":"2026.2.3"},
-            {"ide":"IDEA","version":"2026.3","idea":"2026.3"},
+            {"ide":"IDEA","version":"2026.2.6","idea":"2026.2.6"},
+            {"ide":"IDEA","version":"2026.3.1","idea":"2026.3.1"},
             {"ide":"WebStorm","version":"2026.1.5","webstorm":"2026.1.5"},
-            {"ide":"WebStorm","version":"2026.3","webstorm":"2026.3"},
+            {"ide":"WebStorm","version":"2026.3.1","webstorm":"2026.3.1"},
             {"ide":"PyCharm","version":"2026.1.5","pycharm":"2026.1.5"},
-            {"ide":"PyCharm","version":"2026.3","pycharm":"2026.3"},
+            {"ide":"PyCharm","version":"2026.3.1","pycharm":"2026.3.1"},
             {"ide":"GoLand","version":"2026.1.5","goland":"2026.1.5"},
-            {"ide":"GoLand","version":"2026.3","goland":"2026.3"},
+            {"ide":"GoLand","version":"2026.3.1","goland":"2026.3.1"},
             {"ide":"DataGrip","version":"2026.1.5","datagrip":"2026.1.5"},
-            {"ide":"DataGrip","version":"2026.3","datagrip":"2026.3"},
+            {"ide":"DataGrip","version":"2026.3.1","datagrip":"2026.3.1"},
             {"ide":"Rider","version":"2026.1.5","rider":"2026.1.5"},
-            {"ide":"Rider","version":"2026.2.3","rider":"2026.2.3"},
-            {"ide":"Rider","version":"2026.3","rider":"2026.3"}]}'
+            {"ide":"Rider","version":"2026.2.5.1","rider":"2026.2.5.1"},
+            {"ide":"Rider","version":"2026.3.1","rider":"2026.3.1"}]}'
           || '{"include":[
-            {"ide":"IDEA","version":"2026.3","idea":"2026.3"},
-            {"ide":"WebStorm","version":"2026.3","webstorm":"2026.3"},
-            {"ide":"PyCharm","version":"2026.3","pycharm":"2026.3"},
-            {"ide":"GoLand","version":"2026.3","goland":"2026.3"},
-            {"ide":"DataGrip","version":"2026.3","datagrip":"2026.3"},
-            {"ide":"Rider","version":"2026.3","rider":"2026.3"}]}'
+            {"ide":"IDEA","version":"2026.3.1","idea":"2026.3.1"},
+            {"ide":"WebStorm","version":"2026.3.1","webstorm":"2026.3.1"},
+            {"ide":"PyCharm","version":"2026.3.1","pycharm":"2026.3.1"},
+            {"ide":"GoLand","version":"2026.3.1","goland":"2026.3.1"},
+            {"ide":"DataGrip","version":"2026.3.1","datagrip":"2026.3.1"},
+            {"ide":"Rider","version":"2026.3.1","rider":"2026.3.1"}]}'
         ) }}
     steps:
 
