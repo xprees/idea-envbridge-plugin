@@ -204,6 +204,31 @@ object EnvReferences {
         return null
     }
 
+    /** Where a `.env` line can take a reference's scheme ([schemeCompletion]). */
+    enum class SchemePlace {
+        /** A binding comment after the value: `KEY= # inf`, `KEY=fallback # ` */
+        COMMENT,
+
+        /** The value itself, still letters only: `KEY=inf` */
+        VALUE,
+    }
+
+    /**
+     * When [linePrefix] (a `.env` line up to the caret) is where a reference's scheme goes, the place and the letters typed of
+     * it: after the `#` of a variable line's comment, or as its value while that is still letters only. Comment lines and
+     * decorator comments (`# @required`) are not such a place.
+     */
+    fun schemeCompletion(linePrefix: String): Pair<SchemePlace, String>? {
+        SCHEME_IN_COMMENT.find(linePrefix)?.let { return SchemePlace.COMMENT to it.groupValues[1] }
+        SCHEME_AS_VALUE.find(linePrefix)?.let { return SchemePlace.VALUE to it.groupValues[1] }
+        return null
+    }
+
+    // A comment needs a space before its `#` after a value (`KEY=a#b` is the value `a#b`), not after an empty one
+    private const val DOTENV_NAME = """^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.\-]*\s*="""
+    private val SCHEME_IN_COMMENT = Regex(DOTENV_NAME + """(?:(?:"[^"\n]*"|'[^'\n]*'|[^\s#"']+)\s+|\s*)#\s*([A-Za-z0-9]*)$""")
+    private val SCHEME_AS_VALUE = Regex(DOTENV_NAME + """([A-Za-z]*)$""")
+
     /** The partially typed variable name when [linePrefix] (the line up to the caret) is a place to complete one. */
     fun completionPrefix(linePrefix: String, schemes: Collection<String>): String? {
         for (pattern in COMPLETION_PATTERNS) pattern.find(linePrefix)?.let { return it.groupValues[1] }

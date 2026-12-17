@@ -135,4 +135,24 @@ class EnvReferencesTest {
         assertThat(overridden.environments).containsExactly("prod")
         assertThat(overridden.secretValues).contains("mine", "key").doesNotContain("x")
     }
+
+    @Test
+    fun `a dotenv binding comment and a letters-only value take a scheme`() {
+        val comment = EnvReferences.SchemePlace.COMMENT
+        val value = EnvReferences.SchemePlace.VALUE
+        assertThat(EnvReferences.schemeCompletion("KEY= #")).isEqualTo(comment to "")
+        assertThat(EnvReferences.schemeCompletion("KEY= # inf")).isEqualTo(comment to "inf")
+        assertThat(EnvReferences.schemeCompletion("KEY=#dop")).isEqualTo(comment to "dop")
+        assertThat(EnvReferences.schemeCompletion("export KEY=local-fallback # ")).isEqualTo(comment to "")
+        assertThat(EnvReferences.schemeCompletion("KEY=\"a # b\" # v")).isEqualTo(comment to "v")
+        assertThat(EnvReferences.schemeCompletion("KEY=")).isEqualTo(value to "")
+        assertThat(EnvReferences.schemeCompletion("KEY=inf")).isEqualTo(value to "inf")
+        // Not a comment: the value a#b, a comment line, a decorator, a quoted value still open, a value with digits
+        assertThat(EnvReferences.schemeCompletion("KEY=a#b")).isNull()
+        assertThat(EnvReferences.schemeCompletion("# just a comment")).isNull()
+        assertThat(EnvReferences.schemeCompletion("KEY= # @req")).isNull()
+        assertThat(EnvReferences.schemeCompletion("KEY=\"a #")).isNull()
+        assertThat(EnvReferences.schemeCompletion("PORT=80")).isNull()
+        assertThat(EnvReferences.schemeCompletion("KEY= # infisical://")).isNull()
+    }
 }

@@ -4,32 +4,47 @@ import com.intellij.codeInsight.AutoPopupController
 import com.intellij.codeInsight.completion.CompletionContributor
 import com.intellij.codeInsight.completion.CompletionParameters
 import com.intellij.codeInsight.completion.CompletionResultSet
+import com.intellij.codeInsight.completion.InsertHandler
 import com.intellij.codeInsight.completion.PlainPrefixMatcher
+import com.intellij.codeInsight.completion.PrioritizedLookupElement
 import com.intellij.codeInsight.editorActions.TypedHandlerDelegate
+import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.codeInsight.lookup.LookupElementBuilder
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiFile
+import com.intellij.ui.JBColor
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.SecretsIcons
 import cz.xprees.secrets.core.model.SecretOrigin
 import cz.xprees.secrets.core.model.SecretScope
+import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.reference.ReferenceCompletion
 import cz.xprees.secrets.core.reference.ReferenceGrammar
 import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.resolve.EnvReferences
 import cz.xprees.secrets.core.resolve.KeysIndex
+import cz.xprees.secrets.core.resolve.SecretBindingService
+import cz.xprees.secrets.core.settings.SecretsAppSettings
 
 /**
  * Completes secret keys wherever code reads an environment variable (`System.getenv("…")`, `process.env.…`,
- * `os.environ["…"]`, `os.Getenv("…")`, `${…}`, …) and after `infisical://`, in every language; inside `op://` and `vault://`
+ * `os.environ["…"]`, `os.Getenv("…")`, `${…}`, …) and after `infisical://`, in every language; in `.env` files the schemes
+ * themselves (`infisical://`, `doppler://`, …) in a binding comment (`KEY= # …`) or as the value; inside `op://` and `vault://`
  * references the vault / mount, items / path segments and fields as their grammar writes them. Names and keys only.
  */
 class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
     override fun fillCompletionVariants(parameters: CompletionParameters, result: CompletionResultSet) {
         val editor = parameters.editor
+        if (DotEnvLines.isDotEnv(parameters.originalFile.name)) {
+            // `KEY= # inf…` (a binding comment) or `KEY=inf…`: the schemes of the providers that can be read
+            EnvReferences.schemeCompletion(linePrefix(editor, parameters.offset))?.let { (_, typed) ->
+                val matching = result.withPrefixMatcher(PlainPrefixMatcher(typed, true))
+                schemeElements(parameters.originalFile.project).forEach(matching::addElement)
+            }
+        }
         EnvReferences.referenceCompletion(linePrefix(editor, parameters.offset), EditorReferences.schemes())?.let { (scheme, context) ->
             val snapshot = EditorReferences.snapshot(parameters.originalFile) ?: return
             if (scheme.equals(snapshot.scheme, ignoreCase = true)) {
@@ -182,7 +197,37 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
         .withTypeText(SecretsBundle.message("completion.type", environment ?: snapshot.boundEnvironment), true)
         .withItemTextItalic(italic)
 
+    /**
+     * `scheme://` of each provider whose values can be read: the bound one first and in bold, then the ones with a connection,
+     * then the rest. Accepting one opens the key completion right away.
+     */
+    private fun schemeElements(project: Project): List<LookupElement> {
+        val bound = runCatching { SecretBindingService.getInstance(project).boundProvider() }.getOrNull()
+        val app = SecretsAppSettings.getInstance()
+        return SecretProvider.all().filter { it.readsValues }.map { provider ->
+            val connected = app.connectionsOf(provider.id).isNotEmpty()
+            val isBound = provider.id == bound?.id
+            val type = when {
+                isBound -> SecretsBundle.message("completion.scheme.bound", provider.displayName)
+                connected -> provider.displayName
+                else -> SecretsBundle.message("completion.scheme.not.connected", provider.displayName)
+            }
+            val element = LookupElementBuilder.create("${provider.referenceScheme}://")
+                .withLookupString(provider.referenceScheme)
+                .withIcon(provider.icon)
+                .withBoldness(isBound)
+                .let { if (connected) it else it.withItemTextForeground(JBColor.GRAY) }
+                .withTypeText(type, true)
+                .withInsertHandler(OPEN_KEYS)
+            PrioritizedLookupElement.withPriority(element, if (isBound) 3.0 else if (connected) 2.0 else 1.0)
+        }
+    }
+
     companion object {
+        private val OPEN_KEYS = InsertHandler<LookupElement> { context, _ ->
+            AutoPopupController.getInstance(context.project).scheduleAutoPopup(context.editor)
+        }
+
         fun linePrefix(editor: Editor, offset: Int): String {
             val document = editor.document
             val lineStart = document.getLineStartOffset(document.getLineNumber(offset.coerceAtMost(document.textLength)))
@@ -191,9 +236,19 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
     }
 }
 
-/** Opens the completion popup right after `process.env.`, `getenv("`, `${`, `infisical://`, `op://Dev/`, `vault://./db#` and the like. */
+/**
+ * Opens the completion popup right after `process.env.`, `getenv("`, `${`, `infisical://`, `op://Dev/`, `vault://./db#` and the like,
+ * and for the schemes after the `#` of a `.env` binding comment.
+ */
 class SecretKeyAutoPopup : TypedHandlerDelegate() {
     override fun checkAutoPopup(charTyped: Char, project: Project, editor: Editor, file: PsiFile): Result {
+        if ((charTyped in SCHEME_TRIGGERS || charTyped.isLetter()) && DotEnvLines.isDotEnv(file.name) &&
+            opensSchemes(SecretKeyCompletionContributor.linePrefix(editor, editor.caretModel.offset) + charTyped) &&
+            SecretsAppSettings.getInstance().connections.isNotEmpty()
+        ) {
+            AutoPopupController.getInstance(project).scheduleAutoPopup(editor)
+            return Result.CONTINUE
+        }
         if (charTyped !in TRIGGERS) return Result.CONTINUE
         val prefix = SecretKeyCompletionContributor.linePrefix(editor, editor.caretModel.offset) + charTyped
         // Inside op:// or vault:// references: after a `/` or `#` that starts a name
@@ -212,7 +267,15 @@ class SecretKeyAutoPopup : TypedHandlerDelegate() {
         return Result.CONTINUE
     }
 
-    private companion object {
-        val TRIGGERS = setOf('.', '"', '\'', '{', '/', '[', '#')
+    companion object {
+        /**
+         * Whether a `.env` line typed up to [linePrefix] has just reached a binding comment's scheme: `KEY= #`, `KEY= # `,
+         * `KEY= # i` (once; a longer word has its popup open already, or is a plain comment).
+         */
+        fun opensSchemes(linePrefix: String): Boolean =
+            EnvReferences.schemeCompletion(linePrefix)?.let { (place, typed) -> place == EnvReferences.SchemePlace.COMMENT && typed.length <= 1 } == true
+
+        private val TRIGGERS = setOf('.', '"', '\'', '{', '/', '[', '#')
+        private val SCHEME_TRIGGERS = setOf('#', ' ')
     }
 }

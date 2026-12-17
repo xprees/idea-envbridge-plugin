@@ -101,6 +101,41 @@ class DotEnvPlatformTest : BasePlatformTestCase() {
         assertThat(myFixture.completeBasic()?.map { it.lookupString }).containsExactly("BACKEND_ONLY")
     }
 
+    fun `test a binding comment completes the schemes, the bound provider first`() {
+        myFixture.configureByText(".env", "API_URL=http://localhost # <caret>\n")
+        val items = myFixture.completeBasic().orEmpty()
+        val schemes = items.map { it.lookupString }
+        assertThat(schemes.first()).isEqualTo("infisical://")
+        assertThat(schemes).contains("doppler://", "vault://", "op://")
+        val presentation = com.intellij.codeInsight.lookup.LookupElementPresentation.renderElement(items.first())
+        assertThat(presentation.isItemTextBold).isTrue()
+        assertThat(presentation.typeText).contains("bound")
+        // Read-only providers can't be read from, so they aren't offered
+        assertThat(schemes).noneMatch { it.startsWith("cloudflare") }
+
+        myFixture.configureByText(".env", "API_URL=http://localhost # inf<caret>\n")
+        assertThat(myFixture.completeBasic()).isNull()
+        myFixture.checkResult("API_URL=http://localhost # infisical://<caret>\n")
+        // An empty value takes a scheme too
+        myFixture.configureByText(".env", "DB_PASSWORD=dop<caret>\n")
+        assertThat(myFixture.completeBasic()).isNull()
+        myFixture.checkResult("DB_PASSWORD=doppler://<caret>\n")
+        // Elsewhere: nothing
+        myFixture.configureByText("notes.txt", "API_URL=http://localhost # <caret>\n")
+        assertThat(myFixture.completeBasic().orEmpty().map { it.lookupString }).doesNotContain("infisical://")
+    }
+
+    fun `test typing the hash of a binding comment opens the popup with the schemes`() {
+        val opens = cz.xprees.secrets.editor.SecretKeyAutoPopup::opensSchemes
+        assertThat(opens("API_URL=http://localhost #")).isTrue()
+        assertThat(opens("API_URL= # ")).isTrue()
+        assertThat(opens("API_URL= # i")).isTrue()
+        // Already open, a plain comment, the value itself, a comment line
+        assertThat(opens("API_URL= # in")).isFalse()
+        assertThat(opens("API_URL=i")).isFalse()
+        assertThat(opens("# i")).isFalse()
+    }
+
     fun `test the comment above a variable is found for extracting`() {
         val text = "# unrelated\n\n# Base URL of the deployed Cloudflare export-zip worker.\n#   Leave empty to use the legacy local zip cron.\nEXPORT_WORKER_URL=https://export.example.app\n" +
             "# OLD_KEY=1\nNEXT=2\nNONE=3\n"
