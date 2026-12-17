@@ -185,11 +185,14 @@ class TrustedProjectGatePlatformTest : BasePlatformTestCase() {
 
     fun `test settings already made on this machine win over the old workspace xml state`() {
         val settings = ProjectSecretsSettings.getInstance(project)
-        settings.forgetLegacyImportForTests()
         val legacy = LegacyProjectSecretsSettings.getInstance(project)
         legacy.state.terminalReferences = "OLD=infisical://API_KEY"
         legacy.state.productionEnvironments = "main"
-        assertThat(settings.importLegacyState()).isTrue()
+        // Under the settings' lock, so no background reader imports between forgetting and importing (test race)
+        synchronized(settings) {
+            settings.forgetLegacyImportForTests()
+            assertThat(settings.importLegacyState()).isTrue()
+        }
         // terminalReferences was already set in setUp; the production list was empty, so it is taken
         assertThat(settings.state.terminalReferences).startsWith("NORMAL=")
         assertThat(settings.productionEnvironments()).containsExactly("main")
