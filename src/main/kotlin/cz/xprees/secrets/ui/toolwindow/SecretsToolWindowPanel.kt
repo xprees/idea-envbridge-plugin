@@ -122,8 +122,10 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
 
     private val moveAction = MoveSecretsAction()
     private val deleteAction = DeleteSecretsAction()
-    internal val newEnvironmentAction: AnAction = NewEnvironmentAction()
-    internal val editEnvironmentAction: AnAction = EditEnvironmentAction()
+    private val newEnvironment = NewEnvironmentAction()
+    internal val newEnvironmentAction: AnAction get() = newEnvironment
+    private val editEnvironment = EditEnvironmentAction()
+    internal val editEnvironmentAction: AnAction get() = editEnvironment
     internal val deleteEnvironmentAction: AnAction = DeleteEnvironmentAction()
     internal val useEnvironmentAction: AnAction = UseEnvironmentAction()
     internal val newSecretAction: AnAction = NewSecretAction()
@@ -830,7 +832,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         override fun update(e: AnActionEvent) {
             // F4 / Shift+F6 and the toolbar button on an environment: Edit Environment… (the context menu lists that one itself)
             if (editsEnvironment(e)) {
-                editEnvironmentAction.update(e)
+                editEnvironment.present(e)
                 return
             }
             e.presentation.text = SecretsBundle.message("action.edit.secret")
@@ -840,7 +842,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         }
 
         override fun actionPerformed(e: AnActionEvent) {
-            if (editsEnvironment(e)) return editEnvironmentAction.actionPerformed(e)
+            if (editsEnvironment(e)) return editEnvironment.perform(e)
             val node = selectedSecret()?.takeIf(::editable) ?: return
             // The secret may live in a subfolder of a recursive listing: change it where it is defined
             val scope = SecretScope(node.scope.projectId, node.entry.environment.ifBlank { node.scope.environment }, node.entry.path)
@@ -870,7 +872,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         override fun update(e: AnActionEvent) {
             // On a project (no folder to put a secret in), New / Alt+Insert creates an environment where the provider can
             if (createsEnvironment(e)) {
-                newEnvironmentAction.update(e)
+                newEnvironment.present(e)
                 return
             }
             e.presentation.text = SecretsBundle.message("action.new.secret")
@@ -880,7 +882,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         }
 
         override fun actionPerformed(e: AnActionEvent) {
-            if (createsEnvironment(e)) return newEnvironmentAction.actionPerformed(e)
+            if (createsEnvironment(e)) return newEnvironment.perform(e)
             val (projectNode, scope) = context() ?: return
             val binding = binding(projectNode)?.takeIf { it.projectId == projectNode.project.id }
             val environments = projectNode.project.environments.map { it.slug }
@@ -927,14 +929,19 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
     private inner class NewEnvironmentAction : PanelAction(SecretsBundle.message("action.new.environment"), AllIcons.Nodes.ConfigFolder) {
         private fun projectNode(): ProjectNode? = ancestor<ProjectNode>(tree.selectionPath)?.takeIf(::canCreateEnvironments)
 
-        override fun update(e: AnActionEvent) {
+        // New / Edit on the toolbar delegate here: they call these, not update/actionPerformed, which are override-only
+        override fun update(e: AnActionEvent) = present(e)
+
+        override fun actionPerformed(e: AnActionEvent) = perform(e)
+
+        fun present(e: AnActionEvent) {
             e.presentation.text = SecretsBundle.message("action.new.environment")
             e.presentation.icon = AllIcons.Nodes.ConfigFolder
             e.presentation.isVisible = projectNode() != null
             e.presentation.isEnabled = projectNode() != null && writable(e)
         }
 
-        override fun actionPerformed(e: AnActionEvent) {
+        fun perform(e: AnActionEvent) {
             val node = projectNode() ?: return
             if (!SecretsService.getInstance().writesAllowed(node.connection)) return
             NewEnvironmentDialog(project, node.connection, node.project.id, node.project.name, node.project.environments.map { it.slug }) { created ->
@@ -979,14 +986,19 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
 
     /** Changes the selected environment's name and slug, where its provider can ([SecretProvider.canRenameEnvironments]). */
     private inner class EditEnvironmentAction : PanelAction(SecretsBundle.message("action.edit.environment"), AllIcons.Actions.EditSource) {
-        override fun update(e: AnActionEvent) {
+        // New / Edit on the toolbar delegate here: they call these, not update/actionPerformed, which are override-only
+        override fun update(e: AnActionEvent) = present(e)
+
+        override fun actionPerformed(e: AnActionEvent) = perform(e)
+
+        fun present(e: AnActionEvent) {
             val node = selectedEnvironment()?.takeIf(::canRenameEnvironments)
             e.presentation.text = SecretsBundle.message("action.edit.environment")
             e.presentation.isVisible = node != null
             e.presentation.isEnabled = node != null && writable(e)
         }
 
-        override fun actionPerformed(e: AnActionEvent) {
+        fun perform(e: AnActionEvent) {
             val node = selectedEnvironment()?.takeIf(::canRenameEnvironments) ?: return
             if (!SecretsService.getInstance().writesAllowed(node.connection)) return
             val others = node.project.environments.map { it.slug } - node.environment.slug
