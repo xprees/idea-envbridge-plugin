@@ -17,7 +17,7 @@ Status: agreed plan (grill session, 2026-11-19). Milestones M1–M4 below; this 
 - **Modular**: Infisical is the first implementation of a provider interface, so other secret managers can be added later.
 - IntelliJ Platform **2026.1+**, every IDE (IDEA, WebStorm, PyCharm, GoLand, Rider, DataGrip, …).
 
-Non-goals for v1: deleting secrets, syncing secrets to files. Creating and editing secrets and creating environments are the only writes, always on an explicit user action (*New Secret…*, *Edit Secret…*, *Extract Value to Secret Manager…*, *Move File to Secret Manager…*, *New Environment…*), through `SecretsClient.createSecret` / `updateSecret` / `createEnvironment`, all guarded by `SecretsService` so the *Read-only* setting holds everywhere (later also moving and deleting secrets and, for AWS Secrets Manager, *Rotate Now…* through `rotateSecret`, guarded the same way).
+Non-goals for v1: deleting secrets, syncing secrets to files. Creating and editing secrets and creating environments are the only writes, always on an explicit user action (*New Secret…*, *Edit Secret…*, *Extract Value to Secret Manager…*, *Move File to Secret Manager…*, *New Environment…*), through `SecretsClient.createSecret` / `updateSecret` / `createEnvironment`, all guarded by `SecretsService` so the *Read-only* setting holds everywhere (later also moving and deleting secrets, renaming and deleting environments through `renameEnvironment` / `deleteEnvironment` (*Edit Environment…*, *Delete Environment…*) and, for AWS Secrets Manager, *Rotate Now…* through `rotateSecret`, guarded the same way).
 
 ## Identity and licensing
 
@@ -144,16 +144,23 @@ Hardening of the browser sign-in callback, which the CLI contract leaves open:
 - accepts only `POST` with `Content-Type: application/json`. That forces a CORS preflight, which is answered only for the
   configured instance's origin, and the `Origin` header must equal it;
 - the received token is checked against the configured instance before anything is stored;
+- the account shown is the one the instance tells for that token (`GET /api/v1/user`, else the token's own `email` claim), never
+  the `email` of the request body: anyone who can reach the loopback port (another OS user on a shared host) can send a body,
+  and the CLI contract has no nonce to tell them apart. On a shared host, OAuth (`state` + PKCE) is the safer method;
 - the refresh token is kept, sessions are renewed and failures lead to a new sign-in (no silent fallbacks).
 
-Sign-out deletes the credentials, clears the caches and, for browser sessions, revokes the session on the server where
-possible.
+Sign-out deletes the session, clears the caches (`SecretsService.invalidate` also bumps the connection's cache generation, so a
+read still in flight doesn't put its values back) and, for browser sessions, revokes the session on the server where possible. A
+machine identity's client secret stays in the password storage, so *Sign In* needs no retyping, but Sign Out persists a
+per-connection "signed out" marker (`CredentialVault.SLOT_SIGNED_OUT`): while it is set the connection reports no credentials
+(the tool window shows it signed out) and nothing signs in in the background. Only an explicit *Sign In* clears it.
 
 ## Project binding
 
 A project is bound to *connection + project + environment + folder*. Sources, highest first:
 
-1. The IDE binding (*Settings › Tools › EnvBridge › Project*), stored in the workspace file (IDs only).
+1. The IDE binding (*Settings › Tools › EnvBridge › Project*), stored in the IDE's own product workspace file (IDs only; see
+   *Untrusted projects* below).
 2. `.infisical.yaml` / `.infisical.json`, looked up like the CLI does (the project directory and its parents, `.yaml` before
    `.json`): `project-id`, `environment`, `secret-path`, `overrides.git-branch`, `general.domain`.
 
@@ -198,7 +205,97 @@ configuration's variables:
 |---|---|
 | M1 | Platform `CommonProgramRunConfigurationParameters` (Application, JUnit, TestNG, Spring Boot, Kotlin, shell scripts, …), Gradle and other external-system run configurations, Maven |
 | M2 | Node.js / npm / Bun, Python (incl. FastAPI, Django, pytest), Go, Docker image / Dockerfile / Compose (the Docker run configuration's environment variables: the container's environment, or the `docker compose` process environment for `${VAR}` interpolation; no temporary env file was needed), `.env` files holding references, Terminal (opt-in per project, through the terminal's `ShellExecOptionsCustomizer`, which replaces the deprecated `LocalTerminalCustomizer` and is still marked experimental) |
-| M4 (done) | Rider `.NET Project` and `.NET Executable` configurations (ASP.NET Core included), patched through the platform's public XML form of environment variables, so no Rider API is needed; launch-profile configurations read `launchSettings.json` and can't be patched. `appsettings*.json` awareness (`Section__Key` ⇄ `Section:Key`): overridden settings marked, plaintext secrets reported. Database data sources: an "Infisical" authentication provider (`connectionInterceptor`) whose user and password are references resolved at connect time |
+| M4 (done) | Rider `.NET Project` and `.NET Executable` configurations (ASP.NET Core included), patched through the platform's public XML form of environment variables, so no Rider API is needed; launch-profile configurations read `launchSettings.json` and can't be patched. `appsettings*.json` awareness (`Section__Key` ⇄ `Section:Key`): overridden settings marked, plaintext secrets reported. Database data sources: an "EnvBridge secrets" authentication provider (`connectionInterceptor`) whose password is a reference (plain passwords are refused, see *Data source passwords are references only*) and whose user is a reference or a plain name, resolved at connect time |
+
+### Variable names are untrusted (threat model)
+
+A scope import brings in every name of a bound environment, so anyone who can write a secret there chooses the names that
+reach the developer's machine. Most providers allow free text (Vault KV field names, 1Password field labels, AWS JSON keys, BWS
+keys, Bitwarden custom fields). `core/resolve/EnvNames` checks names at every sink:
+
+- **Process environments** (run configurations, new terminal tabs, Docker): no shell parses the map, so dotted names are fine.
+  `EnvResolution` leaves out an empty name or one with `=`, NUL or a control character (scope imports and reference variables)
+  and warns.
+- **Shell files** (*Load Secrets into Terminal*, `ShellSyntax`, every shell including PowerShell): the file is code the shell runs,
+  so only `^[A-Za-z_][A-Za-z0-9_]*$` names are written. cmd also refuses values with `"` (it can't escape them inside
+  `set "…"`) and line breaks. Left-out names are listed in a warning.
+- **dotenv files** (`.env.example` updates, *Fill .dev.vars*, `NAME=<reference>` lines in `.env`): only the key grammar the
+  dotenv parsers read back (`[A-Za-z_][A-Za-z0-9_.\-]*`), so a name can't add or change a line.
+
+Warnings show names escaped (control characters as `\n`, `\u001b`, …) and shortened, and never values.
+
+### Data source passwords are references only (threat model)
+
+The "EnvBridge secrets" authentication (`database/InfisicalDatabaseAuthProvider`) saves its fields as data source *additional
+properties*. The Database plugin writes those into the CONFIG part, the shared `.idea/dataSources.xml` that projects commit
+(`LocalDataSourceSerialization.serializeHeaderInner` keeps only `user` / `storage` out of it); only `secret-storage`,
+`auth-provider` and `user-name` go to the ignored `dataSources.local.xml`. Earlier versions invited "a plain value" and saved
+whatever was typed, so a password could be committed in cleartext (audit ENV-05, CWE-312).
+
+- **Only references are saved.** `PasswordValue.of` reads the field with every provider's reference grammar
+  (`SecretReference.parse`, as `EnvResolution.plan` reads launch values). `save()` writes a reference or a blank; a plain value or
+  a malformed reference is never written, and the stored property is left as it was. `AuthWidget` has no validation hook, so the
+  widget marks the field (error outline, an inline error row) as soon as it holds such a value. The user may stay a plain name:
+  it isn't a secret, and the IDE's own user name sits in the data source too.
+- **The field stays a text field.** What it may hold is a reference, which isn't secret, has to be checked by eye and is written
+  by the "…" picker; a `JBPasswordField` would hide exactly that. A plain value is refused, not kept.
+- **Legacy plain passwords keep working, but are never written again.** `reset()` doesn't put one into the field (it is never on
+  screen) and shows a warning with a *Remove* link; `save()` leaves the property untouched while the field is blank, so the data
+  source still connects, until a reference replaces it or *Remove* clears it. `interceptConnection` still passes it to the
+  driver and warns once per data source and IDE session. Locking users out of their databases on upgrade would be worse than a
+  value that is already in the repository's history; the warning tells them to rotate it into a secret manager or the IDE's
+  *User & Password* authentication (PasswordSafe).
+
+### Project files can be symbolic links (threat model)
+
+A repository can commit symbolic links, and both the IDE's VFS (`SafeFileOutputStream` truncates the file in place) and plain
+NIO follow them. A committed `.env -> .git/config` plus a template whose unbound lines are `[core]` / `fsmonitor = <cmd>` would
+make *Create .env from Template…* write git configuration that the next `git status` runs; `.dev.vars -> ~/.aws/credentials` would
+make *Fill .dev.vars* copy the credentials into the work tree. `core/io/SafeProjectFiles` is checked before every read-then-write
+of a file whose name comes from the project (`.env`, `.env.local`, `.env.<env>`, `.env.example` and the other templates,
+`.dev.vars`, `.gitignore`, the `.env` files *Move* updates references in):
+
+- the file must not be a symbolic link (dangling ones included), wherever it points;
+- under the project's base path or a content root, its real location (the parent's real path plus its name) must stay under that
+  root's real path, so a folder that links out of the project is refused; links that stay inside are fine;
+- outside every project root (a parent repository's `.gitignore`), only the link check applies: that location was not chosen by
+  the repository.
+
+A refused file is never read, followed, replaced or deleted; the action stops before asking anything and says which file and why.
+The `.dev.vars` merge reads with `NOFOLLOW_LINKS`. `GitIgnore` ignores a linked `.gitignore`, as git does. Edits to a document the
+user has open in an editor (intentions, quick-fixes, *Move File to Secret Manager*) are not checked: they change the text the user
+is looking at.
+
+### Untrusted projects (threat model)
+
+A repository controls more than its source: `.idea/workspace.xml` (ignored by `.idea/.gitignore`, but `git add -f` commits it),
+run configurations, `.env` files, data sources and provider project files all arrive with a clone. Older versions kept the
+project's EnvBridge state (`SecretsForInfisicalProject`: terminal on/off and references, "only use the bound project", the
+production list, the environment and `.env` name overrides) in `.idea/workspace.xml`, and nothing checked Trusted Projects, so a
+hostile repository could choose which of the victim's secrets reach every new terminal tab, with attacker-chosen names, turn the
+bound-project restriction off and switch the production guard off, all in a project the user had refused to trust. The IDE
+itself treats these files as hostile until the project is trusted (safe mode; the terminal's own project environment is
+refused).
+
+- **All resolution requires a trusted project** (`core/resolve/ProjectTrust`, on `TrustedProjects.isProjectTrusted`).
+  `LaunchSecretResolver.resolve` and `fetcher` refuse with `UntrustedProjectException` before anything is read, which covers
+  every launch (`SecretsProgramRunner`, all run-configuration patchers, Docker), terminals, `.env` sync sources and database
+  connections. Entry points check first: user actions (*Load Secrets into Terminal*, *New Terminal Tab with Secrets*, running a
+  configuration, *Fill .dev.vars* with values, seeding the local Secrets Store, revealing or copying a value in the editor) say
+  "trust the project first"; automatic paths (the terminal customizer on every new tab, the `KeysIndex` and `CloudflareIndex`
+  background listings on project open) do nothing and log only a debug line.
+- **Not gated:** browsing in the Secrets tool window (the user picks each node; nothing reaches a process or a file), dialogs
+  opened from it, writes, and settings pages. Values are masked there and only revealed on request.
+- **Project state lives outside the repository.** `ProjectSecretsSettings` (component `EnvBridgeProject`) is stored in
+  `StoragePathMacros.PRODUCT_WORKSPACE_FILE` (`<IDE config>/workspace/<project id>.xml`), which can't be committed. Every field
+  steers resolution, so all of them moved. The old component is read by `LegacyProjectSecretsSettings` only to be migrated: in a
+  trusted project, the first access copies each field that is still at its default, marks the import done (`legacyImported`)
+  and clears the old component, so it leaves `.idea/workspace.xml`. In an untrusted project it is never imported or honoured;
+  a later `workspace.xml` is never imported again. Trusting a project accepts its old state, as it accepts its build scripts.
+  (The product workspace file is keyed by the project ID kept in `workspace.xml`; a repository that fixes that ID still can't
+  put state into the file, only share one with another repository that fixes the same ID.)
+- **The production list is additive.** A project's own production environments are OR-ed with the global name pattern, so
+  project state can mark more environments as production but never take one off the pattern.
 
 ## Caching
 
@@ -260,10 +357,58 @@ edit, so the values are the current ones.
 
 - Tree: connections › projects › environments › folders › secrets (imported and personal-override secrets are marked), with speed
   search. Keys and comments are visible, values masked.
-- *Reveal* hides the value again after a few seconds. *Copy value* clears the clipboard after 30 s if it still holds the secret.
+- *Reveal* hides the value again after a few seconds. *Copy value* clears the clipboard after 30 s if it still holds the secret,
+  and removes the value from the IDE's clipboard history (*Paste from History*; `CopyPasteManagerEx.removeContent`), which copies
+  in whatever it finds on the system clipboard. Clipboard managers and the OS's own history (Windows' Win+V, …) may still keep a
+  copy: Java's AWT clipboard can't set their "concealed" hints (`ExcludeClipboardContentFromMonitorProcessing`,
+  `org.nspasteboard.ConcealedType`, `x-kde-passwordManagerHint`).
   *Copy reference* gives `infisical://…`, *Copy as KEY=…*, and *Open in dashboard*.
 - *Run configuration preview* (dry run): pick a run configuration and see the final variables it would receive and where each
   comes from (explicit, reference, scope), values masked.
+
+### Switching, creating and editing environments
+
+- **Double-click an environment** (or *Use This Environment* in its context menu) to bind the project to it: what references,
+  run configurations and terminals read. Within the bound project (same connection and project, as `SecretBindingService` works
+  them out) only the environment changes, like the status bar switcher (the folder stays). In another project or connection the
+  user is asked first (*Bind this project to Shop / Staging?*); then connection, project and environment change together and the
+  folder is reset. A production environment (the prod guard, see the status bar below) asks first in both cases (one question: the bind
+  question says it), unless the guard is off. The status bar switcher and the missing-secret inspection's *Switch to environment*
+  quick-fix go through the same code (`ui/EnvironmentSwitch`), so they ask for production too: every user action that changes the
+  environment does (the settings page's binding form is the exception: it is the binding itself, applied as a whole). Nothing happens for the environment already in use. Providers that can't be bound (Cloudflare,
+  write-only) keep the plain double-click (expand). The binding is the IDE's own, in the product workspace file
+  (`ProjectSecretsSettings.update`, which fires `BINDING_TOPIC`); a project file is never written.
+- The double-click must not also expand or collapse the environment: `DefaultTreeUI` toggles a node on the press (or release)
+  whose click count is the tree's toggle count, before the panel's listener sees the click. The tree's `processMouseEvent`
+  consumes the second press and release on a bindable environment, which `BasicTreeUI`'s handler then ignores
+  (`SwingUtilities2.shouldIgnore`); every other node still expands on a double-click. After the switch the tree is built again
+  (`BINDING_TOPIC`) and the environment is selected, left collapsed. The environment in use is bold with *in use* after it.
+- **Capabilities** (SPI, default off): `SecretProvider.canCreateEnvironments`, `canRenameEnvironments`, `canDeleteEnvironments`,
+  each refinable per connection and project (`canCreateEnvironments(connection, projectId)`, …), and `environmentsHaveNames`
+  (whether an environment has a display name besides its slug). The writes are `SecretsClient.createEnvironment`,
+  `renameEnvironment(projectId, environment, name, slug)` and `deleteEnvironment(projectId, environment)`, through
+  `SecretsService` (*Read-only*, cache invalidation) like every write.
+
+  | Provider | Create | Rename | Delete | Why |
+  |---|---|---|---|---|
+  | Infisical | yes | yes | yes | `POST` / `PATCH` / `DELETE /api/v1/projects/{id}/environments[/{envId}]` (the current API; the deprecated `/api/v1/workspace/…` paths are the same calls). Delete is a soft delete on current instances (restorable for a grace period; `hardDelete` isn't sent). Off over OAuth (`secrets:read`) |
+  | Doppler | yes (branch configs) | yes | yes | Root configs are environments: `PUT /v3/environments/environment` (`project`, `environment`, `slug` in the body) and `DELETE /v3/environments/environment?project&environment` (all its configs). Branch configs: `POST /v3/configs/config?project&config` with `name`, `DELETE /v3/configs/config?project&config`. Paths and shapes as the Doppler CLI sends them (`pkg/http/api.go`). A config has no display name (`environmentsHaveNames` false) |
+  | AWS Secrets Manager | yes | no | no | An environment is part of secret names (name layout): renaming or deleting one means re-creating or deleting every secret |
+  | Vault / OpenBao | with an environment layout | no | no | An environment is a path segment: renaming or deleting it means moving or deleting every secret under it. Namespaces are an administrator's job |
+  | 1Password, Bitwarden, Bitwarden Secrets Manager | no | no | no | No environments (one fixed one) |
+  | Cloudflare | no | no | no | Its "environments" are stores and Workers, managed in Cloudflare |
+
+- *New Environment…* is listed only where the provider can create one. With a project itself selected (it has no folder for a
+  secret), the toolbar's New and Alt+Insert create an environment instead of a secret (the action shows *New Environment…*),
+  where the provider can; elsewhere they create a secret as before. The context menu keeps both entries.
+- *Edit Environment…* (context menu; F4 and Shift+F6 on an environment, which on a secret edit the secret): name and slug. While
+  the slug differs, the dialog warns that whatever names the old slug breaks (references such as `infisical://dev:KEY`, other
+  projects' and machines' bindings, run configurations, project files, CI). This project's IDE binding follows a renamed slug, and
+  so does its list of production environments (`EnvironmentSwitch.environmentRenamed`); references in files aren't rewritten
+  (`ReferenceUpdater` rewrites per key, not per environment, and a reference without an environment can't be told apart). A
+  production environment (old or new slug) asks once more.
+- *Delete Environment…* (context menu): refused for the environment in use (switch first); otherwise the user types its slug to
+  confirm, and production asks once more.
 
 ## Secret metadata: tags, rotation, reminders, custom metadata
 
@@ -393,12 +538,22 @@ Kotlin, JavaScript/TypeScript, Python, Go, YAML, Properties, XML, Shell, `.env`,
 - References with spaces (1Password labels such as `op://Private/Stripe/api key`) are found where their extent is unambiguous:
   the whole of a quoted string (`"…"`, `'…'`, `` `…` ``), or the whole value of a `KEY=` line (also `export KEY=`) up to a
   ` # comment`. Elsewhere, unquoted, a space still ends a reference, so following text is never swallowed. Such a match is used
-  only when it parses; otherwise the plain match (up to the first space) is kept.
+  only when it parses; otherwise the plain match (up to the first space) is kept. The `KEY=` extent is a linear hand-written
+  scan (`EnvReferences.assignmentValue`; the regex it replaced backtracked quadratically on a long run of blanks), placeholders
+  (`${VAR}`, one line) and references are looked for line by line, lines longer than 8 KiB (`MAX_LINE_LENGTH`) are skipped, and
+  the scan calls `ProgressManager.checkCanceled()` per line, since it runs in read actions on text a repository chooses.
 - Masked inlay hints (`Infisical · dev · ••••`) and hover with comment, environments that define the key, *Reveal* and *Copy*.
 - Inspection: referenced variable missing from the bound environment (quick fixes: switch environment, open dashboard).
-- Console masking: injected values are replaced by `••••` in the Run and Debug consoles.
+- Console masking (best effort): injected values are replaced by `••••` in the Run and Debug consoles, registered in
+  `processStarting` (before `startNotify()`, so the first output is covered). Each line of a multi-line value (a PEM key; at least
+  4 characters) and the value's JSON-escaped and URL-encoded forms are masked too. A console filter sees one output chunk at a
+  time, so masking can't catch a value split across chunks, other encodings (base64, hex, …) or console output already saved to
+  a file; the program printing its own secret is the root cause.
 - Status bar widget: bound project and environment, with a quick switcher. Environments matching the *prod guard* pattern
-  (default `prod*`) are shown in red and ask for confirmation before a launch.
+  (default `prod*`) are shown in red and ask for confirmation before a launch. The pattern is matched against the whole name and
+  against each token of it (split on `- _ . : /`), so `api-production` and `worker:api-prod` match `prod*`; a token is matched
+  whole, so `preprod` doesn't. Picking a production environment in the switcher asks first (as the tool window's double-click
+  does, `EnvironmentSwitch`).
 - *Run with environment…*: run a configuration once against another environment without editing it.
 - Environment coverage and comparison: which environments define a key, and a keys-only diff of two environments.
 - Personal overrides: Infisical personal overrides are honoured (`includePersonalOverrides`).
@@ -414,8 +569,12 @@ Kotlin, JavaScript/TypeScript, Python, Go, YAML, Properties, XML, Shell, `.env`,
   key through `SecretsService.createSecret` / `updateSecret`, so the *Read-only* setting and providers that can't write refuse as
   everywhere (and `refusal` says so before trying); the production guard asks first. `applyReferences` then rewrites only the
   lines whose write was applied (not failed, not a change request) with `bindToReference`, the same edit *Extract* makes (binding
-  comment, or a varlock function in varlock mode), using `KeysIndex.Snapshot.reference` and `createdSecretLocation`, all in one
-  `WriteCommandAction` (one undo). Failures are reported by key with the provider's message.
+  comment, or a varlock function in varlock mode), using `KeysIndex.Snapshot.reference` of the file's snapshot
+  (`EditorReferences.snapshot`, as *Extract*: in `.env.production` a reference to `prod` is written bare, one to `dev` names it)
+  and `createdSecretLocation`, all in one `WriteCommandAction` (one undo). Failures are reported by key with the provider's
+  message. Before anything is written to the provider (when the action opens, on *Move* and in `move`), `fileRefusal` refuses a
+  file that is a symbolic link or whose folder links out of the project (`SafeProjectFiles`), or that isn't a file of the
+  project at all, so no value leaves for the secret manager when the file edit couldn't follow.
 - *Compare .env Files…* (`CompareEnvFilesAction`, `CompareEnvFilesDialog`, pure model `core/resolve/DotEnvComparison`): keys ×
   the `.env*` files directly in a directory, each cell `REFERENCE` (with the reference text; a binding comment counts),
   `PLAINTEXT`, `EMPTY` or `MISSING`. The model never keeps plaintext values. Editor documents are read, so unsaved changes count.
@@ -436,7 +595,8 @@ varlock compatibility mode. No varlock code is used; the grammar is reimplemente
 
 ### Parser (`core/envspec`, pure Kotlin, no platform dependencies)
 
-`EnvSpecParser.parse(text): EnvSpecFile` never throws. It returns:
+`EnvSpecParser.parse(text): EnvSpecFile` never throws. Calls and arrays nest at most `MAX_NESTING` (32) deep: deeper text is a
+`NESTING_TOO_DEEP` error and the rest of the line is read as text, so a hostile file can't overflow the stack. It returns:
 
 - `header: EnvSpecHeader?` — the comment text at the top of the file ended by a divider (`# ---` / `# ===`), with the **root
   decorators**; without a divider the top comment block belongs to the first item;
@@ -464,7 +624,10 @@ On top of it, still pure:
   `number(min=, max=, isInt=)`, `integer`, `port`, `url`, `boolean`, `email`, `uuid`; other varlock types (`ip`, `domain`,
   `timeZone`, …) are accepted unchecked; the plugins' data types (`PLUGIN`: `awsAccessKey`, `dopplerServiceToken`, …, see the
   varlock mode below) with their checks and implied sensitivity / `internal` (`impliesSensitive`, `impliesInternal`, ranking below
-  explicit decorators and above `@defaultSensitive`). `accepts(value)` and `expected` (for messages; no value).
+  explicit decorators and above `@defaultSensitive`). `accepts(value)` and `expected` (for messages; no value). A `matches=`
+  pattern is the repository's text, so it runs through `BoundedRegex`: the input is a `CharSequence` that checks for cancellation
+  and a 100 ms deadline every few thousand reads; on timeout `verdict(value)` is null, "couldn't check", which the editor reports
+  as `TYPE_NOT_CHECKED` and the launch as its own warning, never as a mismatch (`accepts` treats it as accepted).
 - `EnvSpecLayers.of(files, environment, defaults)`: per key `required`, `sensitive`, `internal`, `type`, merged over the files of a
   launch (lowest precedence first). A later file's explicit decorator wins; without one, the root defaults of the **first file
   that declares the key** apply (varlock applies defaults per file); a file without them uses `Defaults.NATIVE` (not required, not
@@ -476,14 +639,15 @@ On top of it, still pure:
 ### At launch
 
 `EnvFileReferences.prepare(profile, configured, resolver, override)` (in the launch's background task) reads the files, and
-`LaunchChecks.apply` applies the decorators to the resolved environment before `SecretsProgramRunner` hands it on:
+`LaunchChecks.apply` (in the same background task, since `matches=` patterns run there) applies the decorators to the resolved
+environment before `SecretsProgramRunner` hands it on:
 
 | Decorator | Effect |
 |---|---|
 | `@required` (root `@defaultRequired`; `@optional` overrides) | A required key whose final value (files, resolved references and the configuration's own values) is empty or unset **stops the launch**: an error notification names the keys (*Retry*, *Settings*). Values are never shown |
 | `@sensitive` (root `@defaultSensitive`; `@public` overrides) | Its non-empty value joins the secret values masked in the console (`SECRET_VALUES` → `SecretMaskingService`, same 4-character minimum) |
 | `@internal` | Resolved and checked, but removed from the environment given to the process; a value set on the configuration itself is kept. An attached file declaring internal keys is read by EnvBridge and detached from the copy, so the IDE can't load them again |
-| `@type` | A value that doesn't fit is reported in a warning notification (*Some values of … don't match their @type*: `KEY: the value doesn't match @type=port`), never the value. **Not blocking**, deliberately: types are a hint and a wrong warning must not stop work; no setting |
+| `@type` | A value that doesn't fit is reported in a warning notification (*Some values of … don't match their @type*: `KEY: the value doesn't match @type=port`), never the value; a value a `matches=` pattern couldn't check in time gets its own line (`KEY: the value couldn't be checked against @type=…`). **Not blocking**, deliberately: types are a hint and a wrong warning must not stop work; no setting |
 
 Which launches: those EnvBridge already took (references) and, new, configurations whose env files use a `NATIVE` decorator
 (`EnvFileReferences.usesDecorators`, checked in `canRun`; parsed files are cached by modification time). Projects whose files
@@ -619,7 +783,10 @@ environment becomes the file's (bare references fall back to it, completion list
 without an environment), folders are unknown there (only root keys of other environments are indexed), and an environment that
 isn't indexed is unknown rather than missing (`isBoundIndexed`). Hints, hover (tooltip and gutter actions read
 `Resolved.target`, the reference with the file's environment filled in), the missing-secret inspection, completion, the plaintext
-inspection and *Bind* / *Extract* use it.
+inspection, *Bind* / *Extract* and *Move File to Secret Manager…* use it. `ReferenceUpdater` (the reference updates after a move
+or rename) reads each such file with that environment's defaults (`environmentFor` with the keys index's environments, no
+request), and its bare references don't count as following the selection: in `.env.production` a bare reference to a moved `dev`
+secret is left alone, one to a moved `prod` secret is updated.
 
 ### Editor
 
@@ -925,7 +1092,7 @@ environment layout) is described in [Environment layout](#environment-layout). E
 | Purpose | Call |
 |---|---|
 | Mounts the token can use | `GET /v1/sys/internal/ui/mounts` (type `kv` / `generic`, with their versions); no compatibility promise, so mounts can also be listed in the connection |
-| A mount's KV version | `GET /v1/sys/internal/ui/mounts/<mount>` → `data.options.version` (see [KV version 1](#kv-version-1)) |
+| A mount's KV version | `GET /v1/sys/internal/ui/mounts/<mount>` → `data.type` and `data.options.version`, else the listing above or `GET /v1/sys/mounts`; a mount the server doesn't confirm as KV is not read unless configured (see [KV version 1](#kv-version-1)) |
 | Folders and secrets of a path | KV v2 `LIST /v1/<mount>/metadata/<path>`, KV v1 `LIST /v1/<mount>/<path>` (`GET …?list=true`); keys ending in `/` are folders |
 | Fields of a secret | KV v2 `GET /v1/<mount>/data/<path>` → `data.data`, KV v1 `GET /v1/<mount>/<path>` → `data`; non-string values are passed as JSON |
 | Check / renew the token | `GET /v1/auth/token/lookup-self`, `POST /v1/auth/token/renew-self` |
@@ -949,8 +1116,12 @@ are renewed before they expire; otherwise the user signs in again (the launch fa
 - The OIDC listener binds `127.0.0.1` (never all interfaces) while the redirect URI says `localhost`, as the Vault CLI's does;
   browsers fall back from `::1` to `127.0.0.1`. The callback must carry the `state` from `auth_url`, and a `client_nonce` ties the
   callback to this IDE's request.
-- A token connection's token (or the CLI's `~/.vault-token`) is the user's own: sign-out forgets it but never revokes it. Tokens
-  from OIDC, AppRole, userpass and LDAP are revoked on sign-out.
+- A token connection's token (or the CLI's `~/.vault-token`) is the user's own: sign-out forgets the session but never revokes it.
+  Tokens from OIDC, AppRole, userpass and LDAP are revoked on sign-out.
+- Sign-out sticks: the stored token, AppRole secret ID or password stays in the password storage (so *Sign In* needs no
+  retyping), but a per-connection "signed out" marker (`CredentialVault.SLOT_SIGNED_OUT`) makes `hasCredentials()` false and
+  stops every background re-login (`renewLocked`) until an explicit *Sign In* clears it. Without it, AppRole would mint a new
+  token right after `revoke-self`.
 - **Writes**: a write changes one field of a KV v2 secret. The client reads the secret (`GET data/<path>`, fields as JSON and
   `metadata.version`), changes the field and writes the whole secret as a new version with `options.cas` = the version read
   (0 for a new secret), so a concurrent change fails with "check-and-set parameter did not match" instead of being lost, and
@@ -984,11 +1155,30 @@ upgraded meanwhile (`vault kv enable-versioning`): a KV v1-style request to a KV
 warning "Invalid path for a versioned K/V secrets engine", which EnvBridge reports ("is a KV version 2 engine now; refresh")
 instead of reading it as "no such secret", so a stale version can't make a secret look empty or send a write to a wrong path.
 
-**When the preflight doesn't answer** (an old server without the endpoint, a proxy that blocks `sys/`, or a token Vault refuses
-there; Vault also answers 403 for a mount that doesn't exist), the version is **probed at the operation's own path, the KV v1
-way**: `GET <mount>/<path>` (or `LIST <mount>/` for the mount's root and for a first segment a KV v2 engine reserves: `data`,
+**Only mounts confirmed as KV are read** (security fix ENV-04). A reference names its mount, and a reference can come from a
+file someone else wrote. Before, a preflight refused with 403 followed by any 2xx answer to the KV v1-style probe made the mount
+"KV v1", and KV v1 returns the whole `data` object as fields: `vault://auth/token/lookup-self#id` read the token lookup and
+returned the Vault token itself as a secret. Now:
+
+- `auth/`, `sys/`, `identity/` and `cubbyhole/` (`VaultApi.RESERVED_MOUNTS`, matched on the first segment of the mount,
+  case-sensitively as Vault's router is) are refused by the reference grammar (full form, and a layout `?project=`), by the
+  *KV mounts* setting and again by the client before any request. They are never secrets engines EnvBridge may read.
+- `VaultApi.confirmKv` asks the server what the mount is: the preflight, else the `sys/internal/ui/mounts` listing, else
+  `sys/mounts` (only tokens with a policy on it can read it). Type `kv` or `generic` confirms it, with the version taken from
+  `options.version`. Any other type is refused (CONFIGURATION), as before. None of these read the mount itself.
+- A mount the server doesn't confirm is read only when it is one of the connection's configured **KV mounts**, which means the
+  user vouched that it is KV. Only for such a mount is the version probed (below), and only an answer shaped like KV v1's counts
+  as version 1 (`data` object, no `auth`, no `lease_id`, and either `data.keys` for a LIST or KV v1's refresh interval,
+  `lease_duration` > 0, for a read). Any other unconfirmed mount, such as one only a reference names, is refused with a message
+  that says why and how to add it (FORBIDDEN when the preflight was refused, else CONFIGURATION). Real Vault and OpenBao let any
+  token with some capability below a mount read its preflight, so this only affects servers or proxies that hide `sys/`, and
+  configuring the mounts there was already needed to list them.
+
+**When the preflight doesn't answer** for a configured mount (an old server without the endpoint, a proxy that blocks `sys/`, or a
+token Vault refuses there; Vault also answers 403 for a mount that doesn't exist), the version is **probed at the operation's own
+path, the KV v1 way**: `GET <mount>/<path>` (or `LIST <mount>/` for the mount's root and for a first segment a KV v2 engine reserves: `data`,
 `metadata`, `config`, `delete`, `undelete`, `destroy`, `subkeys`, `detailed-metadata`, whose KV v1-style read KV v2 would answer
-itself). An answer means KV v1; a 404 with KV v2's "invalid path" warning means KV v2; a plain 404 (`{"errors":[]}`, no such
+itself). An answer shaped like KV v1's (see above) means KV v1; a 404 with KV v2's "invalid path" warning means KV v2; a plain 404 (`{"errors":[]}`, no such
 secret) means KV v1, since a KV v2 engine never answers a non-prefixed path that way; a 404 with an error (`no handler for
 route`: no such mount) and anything else (403) say nothing. When neither tells, the operation uses **KV v2 and nothing is
 remembered** (the behaviour before KV v1 support, so no KV v2 setup changes). Why this order rather than "try the KV v2 path and
@@ -1229,10 +1419,11 @@ The CLI methods don't use the connection's base URL. A small generic SPI additio
 lets the connection dialog hide the address for them and lists not show it; a valid URL is still saved (the previous one, else
 the provider's first preset, `http://localhost:8080`, the usual local Connect address) so switching the method later works.
 
-Finding `op`: the connection's path if set (an error if it doesn't exist; no fallback to another binary), else `PATH`, then the
-usual install locations (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/snap/bin`, `~/.local/bin`; on Windows WinGet's
+Finding `op`: the connection's path if set (it must be absolute; an error if it doesn't exist; no fallback to another binary), else
+the absolute entries of `PATH` (never relative ones, which resolve against the IDE's working directory, nor `node_modules/.bin`:
+`CliLookup`), then the usual install locations (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/snap/bin`, `~/.local/bin`; on Windows WinGet's
 links and `Program Files\1Password CLI`), because an IDE started from the Dock or Start menu may lack the shell's `PATH`. Not
-found: CONFIGURATION with an install hint.
+found: CONFIGURATION with an install hint. `op` runs in the user's home directory, never the IDE's (possibly project) directory.
 
 Process handling: `ProcessBuilder`, stdin closed at once (`op` must never wait for a password), stdout and stderr drained on
 their own threads with size caps, polling for cancellation (progress indicator, sign-in interaction), timeouts of 120 s for the
@@ -1602,8 +1793,9 @@ those above; only where the decrypted vault comes from differs. Verified with `@
   computes URI checksums, sends the revision date it synced (a stale copy is refused: "out of date" → CONFIGURATION), and keeps the
   password history itself, also for replaced or removed hidden fields (`name: value`, as the Bitwarden apps do), so the CLI edit
   adds no history entries.
-- **Found**: the connection's path, else `bw` / `bw.exe` / `bw.cmd` on PATH and in npm's, Homebrew's, snap's, Chocolatey's,
-  Scoop's and winget's locations; missing → CONFIGURATION with an install hint.
+- **Found**: the connection's path (absolute), else `bw` / `bw.exe` / `bw.cmd` in PATH's absolute entries (never relative ones nor
+  `node_modules/.bin`: `CliLookup`) and in npm's, Homebrew's, snap's, Chocolatey's, Scoop's and winget's locations; missing →
+  CONFIGURATION with an install hint. `bw` runs in its own data directory, never the IDE's (possibly project) directory.
 - **Observed**: `bw` 2026.11.1 refuses plain `http://` servers, even on loopback ("Insecure URL not allowed"), and raises an
   account's PBKDF2 iterations below 600,000 when it signs in (`POST /api/accounts/kdf`), which invalidates the session it just
   made (`--raw` then prints `undefined`; a second login works). The integration tests therefore run `bw` against a second
@@ -2031,8 +2223,8 @@ for loopback.
 region. Profile and environment connections store a "signed in" marker in the session slot (as the 1Password app method does),
 so background features (the keys index) don't run the AWS CLI for a connection nobody signed in to; sign-out removes it and the
 in-memory credentials. An `aws` CLI failure that says the SSO session expired or the token is invalid is AUTH_REQUIRED with "run
-`aws sso login --profile <name>`"; a missing CLI is CONFIGURATION with an install hint. The CLI is found like `op`: PATH, then the
-usual install locations. Variables that would make it use other credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`aws sso login --profile <name>`"; a missing CLI is CONFIGURATION with an install hint. The CLI is found like `op`: PATH's absolute entries, then the
+usual install locations; it runs in the user's home directory. Variables that would make it use other credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
 `AWS_SESSION_TOKEN`, `AWS_PROFILE`) are removed from its environment.
 
 Setup links: the IAM console's *Security credentials* page (`https://console.aws.amazon.com/iam/home#/security_credentials`)
@@ -2302,7 +2494,9 @@ so it reads as what it is, and it keeps every scheme one provider.
   SDK does. Limits checked before sending: key 1–500 characters, value 1–25,000.
 - **Addresses**: US cloud `identity.bitwarden.com` / `api.bitwarden.com`, EU `identity.bitwarden.eu` / `api.bitwarden.eu`,
   self-hosted `<base>/identity` / `<base>/api` (`BitwardenUrls.of`); the *Identity URL* / *API URL* options override either
-  (`BwsAuthMethods.urls`).
+  (`BwsAuthMethods.urls`). They follow the base URL's rule (`SecretConnection.normalizeBaseUrl`: `https://`, plain `http://` only
+  for loopback), checked in the connection dialog and again before every request (`BitwardenApi.send`), so an address saved
+  before the rule sends nothing, not even the access token's client secret.
 
 ### Sign-in and session
 
@@ -2545,8 +2739,8 @@ How EnvBridge uses it:
 ### Writes
 
 All through `SecretsService`, so *Read-only* refuses them before any request and the prod guard asks in the dialogs. The prod
-guard matches `kind:name` environments by their name too (`worker:prod-api` matches `prod*`), since Cloudflare environments
-aren't named after stages. **Changing a Worker's secret deploys a new version of that Worker**, which the method's description
+guard matches `kind:name` environments by the tokens of their name too (`worker:prod-api` and the `worker:api-production` that
+an `[env.production]` block names `<name>-<env>` both match `prod*`), since Cloudflare environments aren't named after stages. **Changing a Worker's secret deploys a new version of that Worker**, which the method's description
 says.
 
 - Names: not empty, no whitespace (Cloudflare's rule for store secrets). Values: not empty, at most 64 KiB.
@@ -2790,8 +2984,12 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
 | Malicious repository redirects credentials (`domain` in `.infisical.yaml`) | Unknown instances need explicit trust; tokens are only sent to their own connection's base URL. |
 | Login CSRF / forged callback on the loopback port | JSON-only POST (forces preflight), strict `Origin` check, single-use short-lived server, token validated against the instance; `state` + PKCE for OAuth. |
 | Secrets in logs | Values never logged; `SecretValue.toString()` is masked; HTTP errors are logged without bodies. |
-| Secrets on screen or in clipboard | Masked by default, auto-hide on reveal, clipboard auto-clear, console masking (M3). |
-| Plaintext transport | `https://` required, except loopback. The IDE's proxy and certificate settings apply (self-hosted CAs). |
+| Secrets on screen or in clipboard | Masked by default, auto-hide on reveal, clipboard auto-clear (also from the IDE's clipboard history; OS clipboard managers aren't covered, see the tool window), console masking (M3). Console masking is best effort: values are registered before the process starts, multi-line values line by line, JSON-escaped and URL-encoded forms too, but a value split across output chunks, other encodings and saved console logs are not caught. |
+| Plaintext transport | `https://` required, except loopback, for base URLs and for address options such as Bitwarden Secrets Manager's *Identity URL* / *API URL* (checked when entered and again before each request). The IDE's proxy and certificate settings apply (self-hosted CAs). |
+| A repository choosing the CLI that gets credentials (`bw`, `op`, `aws`) | Only absolute PATH entries are searched (a relative one resolves against the IDE's working directory, the project after `idea .`), never a `node_modules/.bin` entry, and a configured path must be absolute; the tools run in a working directory of EnvBridge's own (`bw`: its data directory; `op`, `aws`: the user's home), never the project. |
+| Sign Out undone in the background | A per-connection "signed out" marker (Vault token / AppRole / userpass / LDAP, Infisical machine identity) keeps a stored secret from signing in again until an explicit Sign In; values a read fetched while the connection was signed out are not cached (per-connection cache generation). |
+| Another open project's terminal taking *New Terminal Tab with Secrets* values | The offer is keyed by the project and a one-time token, taken once by that project's next tab, withdrawn when the tab can't be opened or after 30 s; success is reported only once the tab's shell took it. |
+| Forged browser sign-in callback naming another account | The account shown comes from the instance for the accepted token (`/api/v1/user`), never from the unauthenticated callback body; on shared hosts OAuth is recommended. |
 | Accidental production use | Prod guard (M3) for launches and for creating secrets in production-like environments; no edits or deletes. |
 | Bitwarden master password or vault key exposed | The master password is asked for in a password dialog, handled as a char array, wiped after derivation and never stored; only the decrypted user key and tokens are kept, in PasswordSafe (as Bitwarden's "stay unlocked"), and removed on Sign Out; the decrypted vault lives in memory only. KDF parameters from the server are bounded. |
 | Bitwarden Secrets Manager access token or organization key exposed | The access token lives in PasswordSafe only; only its ID and client secret are sent (to the identity server), its encryption key never leaves the IDE; parse errors never repeat it. The session (JWT and decrypted organization key) is in PasswordSafe, decrypted secrets in memory only; Sign Out removes all of it. |
@@ -2805,6 +3003,9 @@ for a Worker (paths from the dashboard's routes, not verified against a live acc
 | Values for `wrangler dev` left on disk or committed | Launches pass values only through the process environment (in memory). Plain values go into `.dev.vars` only by an explicit action with a confirmation and the production guard, written owner-only by an atomic move, with a `.gitignore` entry offered; references in `.env` are preferred. Seeding the local store sends each value on `wrangler`'s stdin, never argv, and needs a trusted project. |
 | Phishing of a device-code style sign-in (Doppler) | The IDE shows the code it asked for and tells the user to approve only if the browser shows the same one; the polling code never leaves the IDE except to Doppler, in a request body; only an `https` sign-in address is opened. |
 | Secret values copied into a committed `.env.example` | *Update .env.example* and the template fix write `KEY=` only, *Create .env from Template…* writes references (binding comments); no template feature reads a secret's value. Templates get no plaintext-secret warnings or binding intentions, so nothing suggests putting a reference or value there. |
+| Database password committed in `.idea/dataSources.xml` | The data source authentication saves only references for the password; a plain value is refused in the dialog and never written. A plain password from an earlier version is never shown, still connects with a warning, and is replaced or removed from the dialog. |
+| Repository commits a symbolic link where EnvBridge writes or merges a file (`.env -> .git/config`, `.dev.vars -> ~/.aws/credentials`) | `SafeProjectFiles` refuses a linked file, or one whose folder links out of the project, before reading or writing it; the link is left alone and the user is told. |
+| Untrusted repository steers resolution (committed `.idea/workspace.xml` with terminal references, "only use the bound project" off, an empty production list; run configurations, `.env` files, data sources) | Nothing is resolved for a project that isn't trusted (`ProjectTrust`): launches, terminals, `.dev.vars`, seeding, editor reveals and the background key listings. Project state lives in the IDE's product workspace file, which a repository can't commit; old `workspace.xml` state is imported once, only in a trusted project. The project's production list only adds to the global pattern. |
 | Untrusted repository ships run configurations with references | Running a configuration hands the referenced secrets to its code, as running it with any environment would. References are visible in the run configuration, and the IDE's Trusted Projects mode keeps untrusted projects from running anything. |
 
 ## Milestones

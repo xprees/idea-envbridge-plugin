@@ -14,6 +14,9 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.dsl.builder.bind
 import com.intellij.ui.dsl.builder.panel
 import cz.xprees.secrets.SecretsBundle
+import cz.xprees.secrets.core.io.UnsafeProjectFileException
+import cz.xprees.secrets.core.resolve.DotEnvTemplates
+import cz.xprees.secrets.core.resolve.EnvNames
 import cz.xprees.secrets.core.resolve.KeysIndex
 import cz.xprees.secrets.run.SecretsNotifications
 import javax.swing.JComponent
@@ -40,7 +43,12 @@ class UpdateDotEnvTemplateAction : DumbAwareAction() {
         val project = e.project ?: return
         val directory = directory(project, e.getData(CommonDataKeys.VIRTUAL_FILE)) ?: return
         val secretKeys = KeysIndex.getInstance(project).current()?.boundKeys?.keys.orEmpty()
-        val update = DotEnvTemplateFiles.updateTemplate(project, directory, secretKeys)
+        val update = try {
+            DotEnvTemplateFiles.updateTemplate(project, directory, secretKeys)
+        } catch (e: UnsafeProjectFileException) {
+            SecretsNotifications.error(project, SecretsBundle.message("safe.files.refused.title", DotEnvTemplates.DEFAULT_NAME), e.message.orEmpty())
+            return
+        }
         FileEditorManager.getInstance(project).openFile(update.template, true)
         val message = if (update.added.isEmpty()) {
             SecretsBundle.message("template.update.none", update.template.name)
@@ -48,6 +56,12 @@ class UpdateDotEnvTemplateAction : DumbAwareAction() {
             SecretsBundle.message("template.update.done", update.template.name, update.added.size, update.added.joinToString(", "))
         }
         SecretsNotifications.info(project, message)
+        if (update.skipped.isNotEmpty()) {
+            SecretsNotifications.launchWarnings(
+                project, update.template.name,
+                listOf(SecretsBundle.message("template.update.skipped.names", EnvNames.displayAll(update.skipped))),
+            )
+        }
     }
 
     companion object {
@@ -116,9 +130,14 @@ class CreateDotEnvFromTemplateAction : DumbAwareAction() {
 
         /**
          * Creates [target] next to [template] from it; when [target] exists, only if [confirmReplace] says so. Null when nothing
-         * was written.
+         * was written. Refuses, with an error notification and before asking anything, when the template or [target] is a
+         * symbolic link or outside the project ([DotEnvTemplateFiles.unsafe]).
          */
         fun create(project: Project, template: VirtualFile, target: String, confirmReplace: () -> Boolean): VirtualFile? {
+            DotEnvTemplateFiles.unsafe(project, template, target)?.let { problem ->
+                SecretsNotifications.error(project, SecretsBundle.message("safe.files.refused.title", target), problem)
+                return null
+            }
             if (template.parent.findChild(target) != null && !confirmReplace()) return null
             val (file, bound) = DotEnvTemplateFiles.createFromTemplate(project, template, target)
             SecretsNotifications.info(project, SecretsBundle.message("template.create.done", file.name, template.name, bound.size))

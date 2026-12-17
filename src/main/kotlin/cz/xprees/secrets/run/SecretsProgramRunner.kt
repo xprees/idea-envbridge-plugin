@@ -23,6 +23,8 @@ import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.resolve.EnvResolution
 import cz.xprees.secrets.core.resolve.LaunchSecretResolver
 import cz.xprees.secrets.core.resolve.ProdGuard
+import cz.xprees.secrets.core.resolve.ProjectTrust
+import cz.xprees.secrets.core.resolve.UntrustedProjectException
 import cz.xprees.secrets.core.resolve.SecretBindingService
 import java.util.Collections
 import java.util.WeakHashMap
@@ -48,6 +50,9 @@ import java.util.WeakHashMap
  * In the varlock compatibility mode it also claims configurations whose env files hold varlock values
  * ([EnvFileReferences.usesVarlock]) and resolves them ([VarlockLaunch]) after the references; a refused or unsupported function
  * stops the launch before anything is fetched or started.
+ *
+ * In a project that isn't trusted ([ProjectTrust]) a configuration it claims isn't launched: the user is told to trust the
+ * project first, and nothing is fetched.
  */
 class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
 
@@ -78,6 +83,9 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
     override fun execute(environment: ExecutionEnvironment) {
         val profile = environment.runProfile as RunConfiguration
         val (patcher, configured) = EnvPatcher.find(profile) ?: throw ExecutionException(SecretsBundle.message("run.unsupported"))
+        // Run configurations and env files of an untrusted project may come from the repository: nothing is fetched
+        // (the resolver checks again)
+        if (!ProjectTrust.isTrusted(environment.project)) throw ExecutionException(ProjectTrust.message())
         val resolver = LaunchSecretResolver.getInstance(environment.project)
         val override = environment.getUserData(ENVIRONMENT_OVERRIDE)
         fun copyWith(values: Map<String, String>, detach: Boolean): RunProfile =
@@ -88,6 +96,7 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
             private var plan: EnvResolution.Plan? = null
             private var result: EnvResolution.Result? = null
             private var wrangler: WranglerLaunch.Target? = null
+            private var outcome: LaunchChecks.Outcome? = null
 
             override fun run(indicator: ProgressIndicator) {
                 indicator.isIndeterminate = true
@@ -98,7 +107,10 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
                 VarlockLaunch.checkProblems(files.varlock)
                 val plan = resolver.plan(files.envs).also { plan = it }
                 val resolved = resolver.resolve(plan, environment = override, variableEnvironments = files.variableEnvironments)
-                result = VarlockLaunch.resolve(environment.project, files, resolved, resolver, override ?: SecretBindingService.environmentOverride(configured))
+                val final = VarlockLaunch.resolve(environment.project, files, resolved, resolver, override ?: SecretBindingService.environmentOverride(configured))
+                    .also { result = it }
+                // The env-spec checks run the file's `matches=` patterns: here, off the EDT
+                outcome = LaunchChecks.apply(files, final, configured)
                 // A local Worker (wrangler dev, Vite with the Cloudflare plugin): how Wrangler takes the values, read here off the EDT
                 wrangler = runCatching { WranglerLaunch.target(profile, configured) }.onFailure { if (it is com.intellij.openapi.progress.ProcessCanceledException) throw it }.getOrNull()
             }
@@ -106,7 +118,7 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
             override fun onSuccess() {
                 val resolved = result ?: return
                 val files = prepared ?: return
-                val outcome = LaunchChecks.apply(files, resolved, configured)
+                val outcome = outcome ?: return
                 if (outcome.missingRequired.isNotEmpty()) {
                     SecretsNotifications.requiredMissing(environment.project, profile.name, outcome.missingRequired) { execute(environment) }
                     return
@@ -139,6 +151,7 @@ class SecretsProgramRunner : ProgramRunner<RunnerSettings> {
                 val failure = error as? SecretProviderException
                     ?: SecretProviderException(SecretProviderException.Kind.SERVER, error.message ?: error.javaClass.simpleName, error)
                 if (failure.kind == SecretProviderException.Kind.CANCELLED) return
+                if (failure is UntrustedProjectException) return SecretsNotifications.untrusted(environment.project)
                 if (failure is VarlockLaunchException) {
                     SecretsNotifications.varlockFailed(environment.project, profile.name, failure) { execute(environment) }
                     return

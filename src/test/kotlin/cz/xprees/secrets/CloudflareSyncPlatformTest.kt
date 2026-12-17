@@ -13,6 +13,7 @@ import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.model.SecretValue
 import cz.xprees.secrets.core.resolve.KeysIndex
+import cz.xprees.secrets.core.resolve.ProdGuard
 import cz.xprees.secrets.core.resolve.SecretsService
 import cz.xprees.secrets.core.settings.ProjectSecretsSettings
 import cz.xprees.secrets.core.settings.SecretsAppSettings
@@ -173,6 +174,15 @@ class CloudflareSyncPlatformTest : BasePlatformTestCase() {
         assertThat(run(target, rows, source, confirmProduction = { true }).added).containsExactly("K")
         // A store is matched by its name too
         assertThat(store.label).isEqualTo("store:default_secrets_store")
+    }
+
+    fun `test a suffix-named production Worker is confirmed too (ENV-14)`() {
+        // Wrangler names an env's Worker `<name>-<env>`, so the production Worker is `api-production`, not `production-api`
+        assertThat(CloudflareSync.needsProductionConfirmation(project, worker("api-production"))).isTrue()
+        assertThat(CloudflareSync.needsProductionConfirmation(project, worker("api-prod"))).isTrue()
+        assertThat(CloudflareSync.needsProductionConfirmation(project, worker("api-preprod"))).isFalse()
+        assertThat(CloudflareSync.needsProductionConfirmation(project, worker("api-staging"))).isFalse()
+        assertThat(ProdGuard.needsConfirmation(project, "worker:api-production")).isTrue()
     }
 
     fun `test syncing an environment of another provider reads its values when the sync runs`() {

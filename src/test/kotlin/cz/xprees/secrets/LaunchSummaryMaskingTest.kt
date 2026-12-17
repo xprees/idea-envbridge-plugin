@@ -1,6 +1,10 @@
 package cz.xprees.secrets
 
+import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.process.NopProcessHandler
+import com.intellij.execution.runners.ExecutionEnvironment
+import cz.xprees.secrets.run.SecretsProgramRunner
+import cz.xprees.secrets.run.masking.SecretMaskingExecutionListener
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.ui.ConsoleViewContentType
@@ -57,5 +61,45 @@ class LaunchSummaryMaskingTest : BasePlatformTestCase() {
         } finally {
             SecretsAppSettings.getInstance().state.maskConsoleOutput = saved
         }
+    }
+
+    private fun <T> withMasking(block: (console: (String) -> String) -> T): T {
+        val saved = SecretsAppSettings.getInstance().state.maskConsoleOutput
+        SecretsAppSettings.getInstance().state.maskConsoleOutput = true
+        try {
+            val filter = SecretMaskingFilterProvider().getDefaultFilters(project).single()
+            return block { text -> filter.applyFilter(text, ConsoleViewContentType.NORMAL_OUTPUT)?.joinToString("") { it.first } ?: text }
+        } finally {
+            SecretsAppSettings.getInstance().state.maskConsoleOutput = saved
+        }
+    }
+
+    // ENV-09: a console gets output line by line, so a whole multi-line value never arrives in one chunk
+    fun `test each line of a multi-line value is masked when printed line by line`(): Unit = withMasking { console ->
+        val pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKB\nab\n-----END PRIVATE KEY-----\n"
+        SecretMaskingService.getInstance(project).register(handler, setOf(pem))
+        for (line in pem.lines().filter { it.length >= SecretMaskingService.MIN_LENGTH }) {
+            assertThat(console("$line\n")).isEqualTo("${SecretValue.MASK}\n")
+        }
+        // a line shorter than the minimum is not masked on its own (it would hide ordinary output)
+        assertThat(console("ab\n")).isEqualTo("ab\n")
+        // the whole value in one chunk is still masked as a whole
+        assertThat(console(pem)).isEqualTo(SecretValue.MASK)
+    }
+
+    fun `test JSON-escaped and URL-encoded forms of a value are masked`(): Unit = withMasking { console ->
+        val value = "p@ss \"word\"\nline-two"
+        SecretMaskingService.getInstance(project).register(handler, setOf(value))
+        assertThat(console("""{"password":"p@ss \"word\"\nline-two"}""")).isEqualTo("""{"password":"${SecretValue.MASK}"}""")
+        assertThat(console("GET /?p=p%40ss+%22word%22%0Aline-two")).isEqualTo("GET /?p=${SecretValue.MASK}")
+        assertThat(console("GET /?p=p%40ss%20%22word%22%0Aline-two")).isEqualTo("GET /?p=${SecretValue.MASK}")
+    }
+
+    // ENV-19: the values are registered before startNotify(), so the process's first output is masked too
+    fun `test values are masked from processStarting on, before the process is started`(): Unit = withMasking { console ->
+        val env = ExecutionEnvironment().apply { putUserData(SecretsProgramRunner.SECRET_VALUES, setOf("early-s3cr3t")) }
+        SecretMaskingExecutionListener(project).processStarting(DefaultRunExecutor.EXECUTOR_ID, env, handler)
+        assertThat(handler.isStartNotified).isFalse()
+        assertThat(console("boot: early-s3cr3t\n")).isEqualTo("boot: ${SecretValue.MASK}\n")
     }
 }

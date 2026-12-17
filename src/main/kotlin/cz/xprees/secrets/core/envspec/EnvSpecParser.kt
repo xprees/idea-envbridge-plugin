@@ -31,6 +31,12 @@ object EnvSpecParser {
     /** Parses [text]. */
     fun parse(text: String): EnvSpecFile = Parser(text).run()
 
+    /**
+     * How deeply calls and arrays may nest in one value (`a(b(c(…)))`, `[[[…]]]`). Deeper text is a [Code.NESTING_TOO_DEEP] error
+     * and the rest of the line is read as text: the parser recurses per level, and a repository's file must not overflow the stack.
+     */
+    const val MAX_NESTING = 32
+
     /** Whether [commentText] (a comment's text after `#`) is a divider: `---` or `===` (three or more). */
     fun isDivider(commentText: String): Boolean = DIVIDER.containsMatchIn(commentText.trim())
 
@@ -53,6 +59,12 @@ object EnvSpecParser {
         /** Blocks before the first item that a blank line ended: detached, unless a divider makes them the header. */
         private val topDetached = mutableListOf<EnvSpecDecorator>()
         private var seenItem = false
+
+        /** The nesting of the value being read ([value] calls). */
+        private var depth = 0
+
+        /** The end of the line where [MAX_NESTING] was exceeded: the enclosing calls and arrays aren't reported as unclosed too. */
+        private var overflowEnd = -1
 
         fun run(): EnvSpecFile {
             var pos = 0
@@ -330,6 +342,23 @@ object EnvSpecParser {
 
         /** A value starting at [start] (no leading blanks expected for TOP); returns it and where it ends. */
         private fun value(start: Int, end: Int, context: ValueContext): Pair<EnvSpecValue, Int> {
+            if (depth >= MAX_NESTING) {
+                var p = start
+                while (p < end && (s[p] == ' ' || s[p] == '\t')) p++
+                diagnostics += EnvSpecDiagnostic(Code.NESTING_TOO_DEEP, Severity.ERROR, p until maxOf(end, p + 1), listOf(MAX_NESTING.toString()))
+                overflowEnd = end
+                val raw = s.substring(p, end)
+                return EnvSpecValue.Literal(raw, null, raw, p until end) to end
+            }
+            depth++
+            try {
+                return nestedValue(start, end, context)
+            } finally {
+                depth--
+            }
+        }
+
+        private fun nestedValue(start: Int, end: Int, context: ValueContext): Pair<EnvSpecValue, Int> {
             var p = start
             if (context != ValueContext.TOP) while (p < end && (s[p] == ' ' || s[p] == '\t')) p++
             if (p >= end) return EnvSpecValue.Literal("", null, "", p until p) to p
@@ -350,7 +379,7 @@ object EnvSpecParser {
                     while (true) {
                         while (q < end && (s[q] == ' ' || s[q] == '\t')) q++
                         if (q >= end) {
-                            diagnostics += EnvSpecDiagnostic(Code.UNCLOSED_BRACKET, Severity.ERROR, p until end)
+                            if (overflowEnd != end) diagnostics += EnvSpecDiagnostic(Code.UNCLOSED_BRACKET, Severity.ERROR, p until end)
                             return EnvSpecValue.Array(elements, s.substring(p, end), p until end) to end
                         }
                         if (s[q] == ']') return EnvSpecValue.Array(elements, s.substring(p, q + 1), p..q) to q + 1
@@ -407,7 +436,7 @@ object EnvSpecParser {
             while (true) {
                 while (p < end && (s[p] == ' ' || s[p] == '\t')) p++
                 if (p >= end) {
-                    diagnostics += EnvSpecDiagnostic(Code.UNCLOSED_PARENTHESIS, Severity.ERROR, open until end)
+                    if (overflowEnd != end) diagnostics += EnvSpecDiagnostic(Code.UNCLOSED_PARENTHESIS, Severity.ERROR, open until end)
                     return args to end
                 }
                 if (s[p] == ')') return args to p + 1

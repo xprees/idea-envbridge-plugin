@@ -299,12 +299,60 @@ class InfisicalApi(val http: InfisicalHttp) {
         )
     }
 
+    /**
+     * `PATCH /api/v1/projects/{id}/environments/{envId}`: changes an environment's name and slug. [environment] needs the ID the
+     * project listing gave it.
+     */
+    fun updateEnvironment(token: String, projectId: String, environment: ProviderEnvironment, name: String, slug: String): ProviderEnvironment {
+        val body = JsonObject().apply {
+            addProperty("name", name)
+            addProperty("slug", slug)
+        }
+        val response = http.patchJson("/api/v1/projects/${encodePath(projectId)}/environments/${encodePath(environment.id)}", body.toString(), bearer = token)
+        if (!response.isSuccess) {
+            val failure = InfisicalHttp.failure(response, "Changing the environment ${environment.slug}")
+            throw if (failure.kind == Kind.FORBIDDEN) SecretProviderException(Kind.FORBIDDEN, "Not allowed to change environments in this project") else failure
+        }
+        val env = runCatching { response.json().obj().get("environment").asJsonObject }.getOrNull()
+        return ProviderEnvironment(
+            slug = env?.string("slug") ?: slug,
+            name = env?.string("name") ?: name,
+            id = env?.string("id") ?: environment.id,
+        )
+    }
+
+    /**
+     * `DELETE /api/v1/projects/{id}/environments/{envId}`: deletes an environment with its secrets. Newer instances keep it for a
+     * grace period (soft delete, restorable from the project settings) unless `hardDelete` is asked for, which it isn't.
+     */
+    fun deleteEnvironment(token: String, projectId: String, environment: ProviderEnvironment) {
+        val response = http.delete("/api/v1/projects/${encodePath(projectId)}/environments/${encodePath(environment.id)}", bearer = token)
+        if (!response.isSuccess) {
+            val failure = InfisicalHttp.failure(response, "Deleting the environment ${environment.slug}")
+            throw if (failure.kind == Kind.FORBIDDEN) SecretProviderException(Kind.FORBIDDEN, "Not allowed to delete environments in this project") else failure
+        }
+    }
+
     // ---- Authentication --------------------------------------------------------------------------------------------
 
     /** Checks that [token] is a valid user session on this instance (`POST /api/v1/auth/checkAuth`). */
     fun checkUserSession(token: String) {
         val response = http.postJson("/api/v1/auth/checkAuth", "{}", bearer = token)
         if (!response.isSuccess) throw InfisicalHttp.failure(response, "Checking the session")
+    }
+
+    /**
+     * The email of the user [token] belongs to, as the instance tells (`GET /api/v1/user`); null when it doesn't. Best effort:
+     * only shown as the connection's account.
+     */
+    fun userEmail(token: String): String? {
+        val response = try {
+            http.get("/api/v1/user", bearer = token)
+        } catch (_: SecretProviderException) {
+            return null
+        }
+        if (!response.isSuccess) return null
+        return runCatching { response.json().obj().get("user")?.asObjectOrNull()?.string("email") }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     /**

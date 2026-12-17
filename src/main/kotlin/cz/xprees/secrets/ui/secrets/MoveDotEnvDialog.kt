@@ -205,6 +205,10 @@ class MoveDotEnvDialog(
             setErrorText(it)
             return
         }
+        DotEnvMove.fileRefusal(project, document)?.let {
+            setErrorText(it)
+            return
+        }
         if (ProdGuard.needsConfirmation(project, scope.environment) && !confirmProduction(chosen.size, scope.environment)) return
         val where = "${scope.environment}:${scope.path}"
         val outcomes = ProgressManager.getInstance().runProcessWithProgressSynchronously<Map<String, Result<cz.xprees.secrets.core.provider.WriteOutcome?>>, RuntimeException>(

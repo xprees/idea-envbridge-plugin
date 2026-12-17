@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../.."
 VAULT_IMAGE=${VAULT_IMAGE:-hashicorp/vault:2.2.2}
 OPENBAO_IMAGE=${OPENBAO_IMAGE:-openbao/openbao:2.7.3}
 # Pinned so a new Infisical release can't break CI unnoticed; bump it on purpose (and run the integration tests)
-INFISICAL_IMAGE=${INFISICAL_IMAGE:-infisical/infisical:v0.167.17}
+INFISICAL_IMAGE=${INFISICAL_IMAGE:-infisical/infisical:v0.167.26}
 # The last community release of the 4.x line; later LocalStack images need an account's auth token
 LOCALSTACK_IMAGE=${LOCALSTACK_IMAGE:-localstack/localstack:4.14.0}
 # A Bitwarden-compatible server; the tests register their own user (sign-ups are open on this throwaway instance)

@@ -173,6 +173,33 @@ class VaultPlatformTest : BasePlatformTestCase() {
             .extracting { (it as SecretProviderException).kind }.isEqualTo(Kind.AUTH_REQUIRED)
     }
 
+    // ENV-12: Sign Out sticks, also for methods whose stored secret could sign in again by itself; Sign In needs no retyping
+    fun `test after Sign Out nothing signs in again until Sign In, and the stored secret is kept`() {
+        mock.staticTokens["hvs.static"] = "token-user"
+        val connections = listOf(
+            appRole(),
+            connection(VaultAuthMethods.USERPASS, mapOf(VaultAuthMethods.OPTION_USERNAME to mock.username), mapOf(VaultAuthMethods.OPTION_PASSWORD to mock.password)),
+            connection(VaultAuthMethods.LDAP, mapOf(VaultAuthMethods.OPTION_USERNAME to mock.username), mapOf(VaultAuthMethods.OPTION_PASSWORD to mock.password)),
+            connection(VaultAuthMethods.TOKEN, secrets = mapOf(VaultAuthMethods.OPTION_TOKEN to "hvs.static")),
+        )
+        for (connection in connections) {
+            client(connection).signIn(Interaction())
+            client(connection).signOut()
+            assertThat(client(connection).hasCredentials()).describedAs(connection.authMethodId).isFalse()
+            val before = mock.requests.size
+            assertThatThrownBy { client(connection).listProjects() }
+                .isInstanceOf(SecretProviderException::class.java)
+                .extracting { (it as SecretProviderException).kind }.isEqualTo(Kind.AUTH_REQUIRED)
+            // no login, no lookup with the stored secret: nothing was sent at all
+            assertThat(mock.requests.drop(before)).describedAs(connection.authMethodId).isEmpty()
+
+            // the stored secret was kept: Sign In works without retyping it, and clears the mark
+            client(connection).signIn(Interaction())
+            assertThat(client(connection).hasCredentials()).isTrue()
+            assertThat(client(connection).listProjects().map { it.id }).contains("secret")
+        }
+    }
+
     fun `test userpass and LDAP sign in with the stored password`() {
         for (method in listOf(VaultAuthMethods.USERPASS, VaultAuthMethods.LDAP)) {
             val connection = connection(
@@ -543,9 +570,30 @@ class VaultPlatformTest : BasePlatformTestCase() {
         assertThat(fields(connection, SecretScope("legacy", "root", "/app"))).containsOnly(org.assertj.core.api.Assertions.entry("old", "value"))
     }
 
-    fun `test without the preflight the version is probed at the path`() {
+    fun `test without the preflight the mounts listing confirms the version`() {
         mock.mountPreflight = false
         val connection = appRole()
+        assertThat(fields(connection, SecretScope("kv1", "root", "/app/db"))).containsEntry("password", "v1-db-pass")
+        assertThat(fields(connection, SecretScope("secret", "root", "/app/db"))).containsEntry("password", "root-db-pass")
+        // the listing said which mount is which: nothing was probed
+        assertThat(mock.requests.none { it.path == "/v1/secret/app/db" }).isTrue()
+        assertThat(mock.requests.filter { it.path == "/v1/sys/internal/ui/mounts" }).isNotEmpty()
+    }
+
+    fun `test without the preflight and the UI listing, a readable sys mounts confirms the version`() {
+        mock.mountPreflight = false
+        mock.mountsEndpoint = false
+        mock.sysMountsReadable = true
+        val connection = appRole()
+        assertThat(fields(connection, SecretScope("kv1", "root", "/app/db"))).containsEntry("password", "v1-db-pass")
+        assertThat(fields(connection, SecretScope("secret", "root", "/app/db"))).containsEntry("password", "root-db-pass")
+        assertThat(mock.requests.none { it.path == "/v1/secret/app/db" }).isTrue()
+    }
+
+    fun `test a configured mount the server doesn't describe has its version probed at the path`() {
+        mock.mountPreflight = false
+        mock.mountsEndpoint = false
+        val connection = appRole(mapOf(VaultAuthMethods.OPTION_MOUNTS to "kv1, secret"))
         // KV v1: the path read the KV v1 way answers
         assertThat(fields(connection, SecretScope("kv1", "root", "/app/db"))).containsEntry("password", "v1-db-pass")
         // KV v2: the KV v1-style probe gets KV v2's "invalid path" warning
@@ -555,10 +603,97 @@ class VaultPlatformTest : BasePlatformTestCase() {
         SecretsService.getInstance().createSecret(connection, SecretScope("kv1", "root", "/fresh"), "k", SecretValue("v"))
         assertThat(mock.secrets.getValue("root")["kv1/fresh"]).isEqualTo(mapOf("k" to "v"))
         // a probe of a name KV v2 reserves lists the mount's root instead
-        val other = appRole()
+        val other = appRole(mapOf(VaultAuthMethods.OPTION_MOUNTS to "secret"))
         assertThat(client(other).listSecrets(SecretScope("secret", "root", "/config"))).isEmpty()
         assertThat(mock.requests.none { it.path == "/v1/secret/config" }).isTrue()
         assertThat(mock.requests.last { it.path == "/v1/secret/" }.query).containsEntry("list", "true")
+    }
+
+    // ---- Only mounts confirmed as KV (ENV-04) -------------------------------------------------------------------------
+
+    fun `test ENV-04 a vault auth token lookup-self reference never returns the client token`() {
+        mock.lookupSelfIncludesId = true
+        mock.staticTokens["hvs.static"] = "token-user"
+        connection(VaultAuthMethods.TOKEN, secrets = mapOf(VaultAuthMethods.OPTION_TOKEN to "hvs.static"))
+        // Nothing is bound, so the bound-project check doesn't apply
+        ProjectSecretsSettings.getInstance(project).update { connectionId = null; projectId = null; environment = null; path = null }
+        SecretsService.getInstance().invalidate()
+
+        val resolver = LaunchSecretResolver.getInstance(project)
+        var environment: Map<String, String>? = null
+        val failure = runCatching { environment = resolver.resolve(resolver.plan(mapOf("X" to "vault://auth/token/lookup-self#id"))).environment }
+            .exceptionOrNull()
+        assertThat(environment).isNull()
+        assertThat(failure).isInstanceOf(SecretProviderException::class.java)
+        assertThat(failure!!.message).contains("auth/").contains("reserves").doesNotContain("hvs.static")
+        // Refused when the reference is parsed: no request was made for it (no preflight on auth/, no read of lookup-self)
+        assertThat(mock.requests.none { it.path.startsWith("/v1/sys/internal/ui/mounts/auth") }).isTrue()
+        assertThat(mock.requests.none { it.path == "/v1/auth/token/lookup-self" }).isTrue()
+    }
+
+    fun `test reserved mounts are refused by the client and in the connection's settings`() {
+        val connection = appRole()
+        for (mount in listOf("auth", "sys", "identity", "cubbyhole")) {
+            assertThatThrownBy { client(connection).listSecrets(SecretScope(mount, "root", "/token/lookup-self")) }
+                .isInstanceOf(SecretProviderException::class.java)
+                .hasMessageContaining("$mount/ is reserved by Vault")
+                .extracting { (it as SecretProviderException).kind }.isEqualTo(Kind.CONFIGURATION)
+        }
+        assertThat(mock.requests.none { it.path.startsWith("/v1/sys/internal/ui/mounts/") }).isTrue()
+        assertThatThrownBy { client(appRole(mapOf(VaultAuthMethods.OPTION_MOUNTS to "secret, auth"))).listProjects() }
+            .hasMessageContaining("auth/ is reserved by Vault")
+        val option = VaultAuthMethods.ALL.first().options.single { it.key == VaultAuthMethods.OPTION_MOUNTS }
+        assertThat(option.validate!!("secret, cubbyhole/")).contains("cubbyhole/ is reserved")
+        assertThat(option.validate!!("secret, kv/team")).isNull()
+        // the listing never offers them either
+        assertThat(client(connection).listProjects().map { it.id }).doesNotContain("cubbyhole")
+    }
+
+    fun `test KV v1 and v2 mounts confirmed by the preflight are read without probing`() {
+        mock.mountsEndpoint = false
+        val connection = appRole(mapOf(VaultAuthMethods.OPTION_MOUNTS to "kv1, secret"))
+        assertThat(fields(connection, SecretScope("kv1", "root", "/app/db"))).containsEntry("password", "v1-db-pass")
+        assertThat(fields(connection, SecretScope("secret", "root", "/app/db"))).containsEntry("password", "root-db-pass")
+        assertThat(mock.requests.map { it.path }).contains("/v1/sys/internal/ui/mounts/kv1", "/v1/sys/internal/ui/mounts/secret")
+        // KV v2 is read at data/, never the KV v1 way
+        assertThat(mock.requests.none { it.path == "/v1/secret/app/db" }).isTrue()
+        assertThat(mock.requests.map { it.path }).contains("/v1/secret/data/app/db")
+    }
+
+    fun `test a mount the server doesn't confirm is refused unless configured`() {
+        mock.mountPreflight = false
+        mock.mountsEndpoint = false
+        val connection = appRole()
+        assertThatThrownBy { client(connection).listSecrets(SecretScope("kv1", "root", "/app/db")) }
+            .isInstanceOf(SecretProviderException::class.java)
+            .hasMessageContaining("didn't confirm that kv1 is a KV secrets engine")
+            .hasMessageContaining("add it to the KV mounts")
+            .extracting { (it as SecretProviderException).kind }.isEqualTo(Kind.FORBIDDEN)
+        // the mount itself was never read
+        assertThat(mock.requests.none { it.path.startsWith("/v1/kv1") }).isTrue()
+    }
+
+    fun `test a non-KV engine that answers reads with 2xx is refused`() {
+        mock.engines["totp"] = "totp"
+        val scope = SecretScope("totp", "root", "/code/github")
+
+        // described by the preflight
+        assertThatThrownBy { client(appRole()).listSecrets(scope) }
+            .hasMessageContaining("totp is a totp secrets engine")
+            .extracting { (it as SecretProviderException).kind }.isEqualTo(Kind.CONFIGURATION)
+        // described by the listing, when the token may not read the preflight
+        mock.mountPreflight = false
+        assertThatThrownBy { client(appRole()).listSecrets(scope) }.hasMessageContaining("totp is a totp secrets engine")
+        // described by nothing: not read at all
+        mock.mountsEndpoint = false
+        assertThatThrownBy { client(appRole()).listSecrets(scope) }.hasMessageContaining("didn't confirm that totp is a KV secrets engine")
+        assertThat(mock.requests.none { it.path.startsWith("/v1/totp") }).isTrue()
+
+        // even a mount the user configured is never taken for KV v1 from a 2xx that isn't shaped like KV v1's
+        val configured = appRole(mapOf(VaultAuthMethods.OPTION_MOUNTS to "totp"))
+        val entries = runCatching { client(configured).listSecrets(scope) }.getOrDefault(emptyList())
+        assertThat(entries.map { it.value.reveal() }).doesNotContain("123456")
+        assertThat(mock.requests.filter { it.path.startsWith("/v1/totp/") }.map { it.path }).contains("/v1/totp/data/code/github")
     }
 
     fun `test KV v1 fields are created, changed, renamed and deleted by rewriting the whole secret`() {

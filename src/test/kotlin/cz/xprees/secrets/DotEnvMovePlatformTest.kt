@@ -189,9 +189,8 @@ class DotEnvMovePlatformTest : BasePlatformTestCase() {
         assertThat(confirmed.moved).containsExactlyInAnyOrder("NEW_KEY", "DB_PASSWORD")
         assertThat(mock.created).containsEntry("prod:/:NEW_KEY", "x")
         assertThat(reference("NEW_KEY", "prod")).contains("prod")
-        assertThat(myFixture.editor.document.text).isEqualTo(
-            "NEW_KEY= # ${reference("NEW_KEY", "prod")}\nDB_PASSWORD= # ${reference("DB_PASSWORD", "prod")}\n",
-        )
+        // In `.env.production` a reference without an environment reads prod, as Extract writes it
+        assertThat(myFixture.editor.document.text).isEqualTo("NEW_KEY= # infisical://NEW_KEY\nDB_PASSWORD= # infisical://DB_PASSWORD\n")
 
         // With the guard off, no question
         SecretsAppSettings.getInstance().state.prodGuardEnabled = false
@@ -240,5 +239,56 @@ class DotEnvMovePlatformTest : BasePlatformTestCase() {
         assertThat(myFixture.editor.document.text).isEqualTo(
             "BACKEND_ONLY= # ${snapshot.reference("BACKEND_ONLY", "/backend", "dev")}\nNEW_KEY= # ${snapshot.reference("NEW_KEY", "/backend", "dev")}\n",
         )
+    }
+
+    fun `test a move to another environment than the file's names that environment (ENV-15)`() {
+        // `.env.production` reads prod for references without an environment: a value parked in dev must say so
+        myFixture.configureByText(".env.production", "PARKED_KEY=v\n")
+        val report = move(plan("dev"), "dev")
+        assertThat(report.moved).containsExactly("PARKED_KEY")
+        assertThat(mock.created).containsEntry("dev:/:PARKED_KEY", "v")
+        val line = myFixture.editor.document.text
+        assertThat(line).isNotEqualTo("PARKED_KEY= # infisical://PARKED_KEY\n").contains("dev")
+        assertThat(line).isEqualTo("PARKED_KEY= # ${KeysIndex.getInstance(project).current()!!.forEnvironment("prod").reference("PARKED_KEY", "/", "dev")}\n")
+    }
+
+    fun `test reference updates read an env-named file's references in its environment (ENV-15)`() {
+        val prodFile = myFixture.addFileToProject(".env.production", "DB=infisical://DB_PASSWORD\n").virtualFile
+        val plainFile = myFixture.addFileToProject(".env", "DB=infisical://DB_PASSWORD\n").virtualFile
+        val updater = cz.xprees.secrets.ui.secrets.ReferenceUpdater(project)
+        // dev's DB_PASSWORD moved: `.env.production`'s bare reference reads prod's, so it's neither changed nor "following"
+        val devMove = updater.plan(connection, listOf("DB_PASSWORD"), scope("dev"), scope("dev", "/moved"), includeFollowing = true)
+        assertThat(devMove.files.map { it.first }).doesNotContain(prodFile).contains(plainFile)
+        // prod's DB_PASSWORD moved: that same reference is updated, by default (it doesn't follow the selection)
+        val prodMove = updater.plan(connection, listOf("DB_PASSWORD"), scope("prod"), scope("prod", "/moved"))
+        assertThat(prodMove.files.map { it.first }).containsExactly(prodFile)
+    }
+
+    fun `test a symbolic link or a file outside the project is refused before anything is written (fix 2 follow-up)`() {
+        val outside = java.nio.file.Files.createTempDirectory("dotenv-move-outside")
+        try {
+            val target = java.nio.file.Files.writeString(outside.resolve("rc"), "LINKED_KEY=secret\n")
+            val link = java.nio.file.Files.createSymbolicLink(outside.resolve(".env"), target)
+            val plain = java.nio.file.Files.writeString(outside.resolve(".env.local"), "OUTSIDE_KEY=secret\n")
+            for (path in listOf(link, plain)) {
+                val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)!!
+                val document = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(file)!!
+                assertThat(DotEnvMove.fileRefusal(project, document)).describedAs(path.toString()).isNotNull()
+                val items = DotEnvMove.plan(DotEnvMove.candidates(project, document.text), DotEnvMove.existing(connection, scope()))
+                assertThat(items).isNotEmpty()
+                val report = DotEnvMove.move(project, document, connection, scope(), items) { true }
+                assertThat(report.refused).isNotNull()
+            }
+            assertThat(DotEnvMove.fileRefusal(project, com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(
+                com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByNioFile(link)!!)!!)).contains("symbolic link")
+            assertThat(mock.created).isEmpty()
+            assertThat(mock.requests.filter { it.method == "POST" && it.path.startsWith("/api/v4/secrets") }).isEmpty()
+            assertThat(java.nio.file.Files.readString(target)).isEqualTo("LINKED_KEY=secret\n")
+            // a file of the project passes
+            myFixture.configureByText(".env", "A=1\n")
+            assertThat(DotEnvMove.fileRefusal(project, myFixture.editor.document)).isNull()
+        } finally {
+            outside.toFile().deleteRecursively()
+        }
     }
 }

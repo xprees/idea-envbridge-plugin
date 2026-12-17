@@ -103,6 +103,26 @@ class BwsPlatformTest : BasePlatformTestCase() {
         assertThat(BwsAuthMethods.urls(custom).identity).isEqualTo("https://bw.example.com/identity")
     }
 
+    // ENV-10: the identity / API URL options follow the base URL's rule (https, http only for loopback), also when used
+    fun `test identity and API URL options refuse plain http to other hosts`() {
+        val option = SecretProvider.byScheme("bws")!!.authMethods.single().options
+        for (opt in option) {
+            assertThat(opt.validate!!("http://bw.example.com")).isNotNull()
+            assertThat(opt.validate!!("http://192.168.1.5/api")).isNotNull()
+            assertThat(opt.validate!!("ftp://bw.example.com")).isNotNull()
+            assertThat(opt.validate!!("https://bw.example.com/api")).isNull()
+            assertThat(opt.validate!!("http://localhost:8080/api")).isNull()
+            assertThat(opt.validate!!("http://127.0.0.1:8080/identity")).isNull()
+            assertThat(opt.validate!!("")).isNull()
+        }
+        // an option saved before the rule: nothing is sent, not even the sign-in with the access token
+        val connection = connection(options = mapOf(BwsAuthMethods.OPTION_IDENTITY_URL to "http://bw.example.com/identity"))
+        assertThatThrownBy { client(connection).signIn(NoInteraction) }
+            .isInstanceOf(SecretProviderException::class.java)
+            .hasMessageContaining("https://")
+        assertThat(mock.requests).isEmpty()
+    }
+
     fun `test the SDK's access token signs in, and projects and secrets decrypt`() {
         val connection = connection()
         val account = client(connection).signIn(NoInteraction)

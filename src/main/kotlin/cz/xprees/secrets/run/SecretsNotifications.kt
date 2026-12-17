@@ -93,9 +93,22 @@ object SecretsNotifications {
         notification.notify(project)
     }
 
+    fun warning(project: Project?, title: String, content: String) {
+        group().createNotification(title, escape(content).replace("\n", "<br>"), NotificationType.WARNING).notify(project)
+    }
+
     fun error(project: Project?, title: String, content: String) {
         group().createNotification(title, escape(content).replace("\n", "<br>"), NotificationType.ERROR).notify(project)
     }
 
-    private fun escape(text: String) = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    /** A user's action needed secrets in a project that isn't trusted: nothing was fetched; trust the project first. */
+    fun untrusted(project: Project?) {
+        group().createNotification(
+            SecretsBundle.message("trust.required.title"),
+            escape(cz.xprees.secrets.core.resolve.ProjectTrust.message()),
+            NotificationType.WARNING,
+        ).notify(project)
+    }
+
+    private fun escape(text: String) =text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }

@@ -18,6 +18,8 @@ import com.intellij.ide.dnd.DnDSupport
 import cz.xprees.secrets.core.provider.WriteOutcome
 import cz.xprees.secrets.ui.secrets.EditSecretDialog
 import cz.xprees.secrets.ui.secrets.NewEnvironmentDialog
+import cz.xprees.secrets.ui.secrets.EditEnvironmentDialog
+import cz.xprees.secrets.ui.EnvironmentSwitch
 import cz.xprees.secrets.ui.secrets.NewSecretDialog
 
 import com.intellij.ide.BrowserUtil
@@ -44,7 +46,6 @@ import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.TreeSpeedSearch
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.concurrency.AppExecutorUtil
-import com.intellij.util.ui.tree.TreeUtil
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.SecretsIcons
 import cz.xprees.secrets.core.model.ProviderEnvironment
@@ -94,7 +95,24 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
             if (node is SecretNode || node is FolderNode) detailsTooltip(node as SecretsNode)?.let { return it }
             return super.getToolTipText(event)
         }
+
+        // A double-click on an environment switches to it (see the mouse listener) and must not also expand or collapse it, which
+        // the tree UI does on the second press (or release): those events are consumed before it sees them. Other nodes keep
+        // expanding on a double-click.
+        override fun processMouseEvent(event: MouseEvent) {
+            if (event.clickCount >= 2 && javax.swing.SwingUtilities.isLeftMouseButton(event) &&
+                (event.id == MouseEvent.MOUSE_PRESSED || event.id == MouseEvent.MOUSE_RELEASED) && switchesOnDoubleClick(environmentAt(event))
+            ) {
+                event.consume()
+            }
+            super.processMouseEvent(event)
+        }
     }
+
+    private fun environmentAt(event: MouseEvent): EnvironmentNode? = tree.getPathForLocation(event.x, event.y)?.lastPathComponent as? EnvironmentNode
+
+    /** Whether a double-click on [node] switches to it: an environment of a provider that can be bound. */
+    private fun switchesOnDoubleClick(node: EnvironmentNode?): Boolean = node != null && EnvironmentSwitch.bindable(node.connection)
 
     /** Secrets cut with Cut, waiting for Paste on a folder or environment (kept here only, never on the system clipboard). */
     private var cutSecrets: List<SecretNode> = emptyList()
@@ -104,6 +122,14 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
 
     private val moveAction = MoveSecretsAction()
     private val deleteAction = DeleteSecretsAction()
+    private val newEnvironment = NewEnvironmentAction()
+    internal val newEnvironmentAction: AnAction get() = newEnvironment
+    private val editEnvironment = EditEnvironmentAction()
+    internal val editEnvironmentAction: AnAction get() = editEnvironment
+    internal val deleteEnvironmentAction: AnAction = DeleteEnvironmentAction()
+    internal val useEnvironmentAction: AnAction = UseEnvironmentAction()
+    internal val newSecretAction: AnAction = NewSecretAction()
+    internal val editSecretAction: AnAction = EditSecretAction()
 
     init {
         tree.isRootVisible = false
@@ -118,7 +144,12 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         })
         tree.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
-                if (e.clickCount != 2) return
+                if (e.clickCount != 2 || !javax.swing.SwingUtilities.isLeftMouseButton(e)) return
+                environmentAt(e)?.takeIf(::switchesOnDoubleClick)?.let { node ->
+                    selectNode(node)
+                    useEnvironment(node)
+                    return
+                }
                 when (val node = selectedNode()) {
                     is SecretNode -> toggleReveal(node)
                     is MessageNode -> if (node.kind == MessageNode.Kind.SIGN_IN) node.connection?.let(::signIn) ?: SecretsConfigurable.show(project, addConnection = true)
@@ -135,8 +166,8 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         }
         installMoving()
 
-        val newSecret = NewSecretAction()
-        val editSecret = EditSecretAction()
+        val newSecret = newSecretAction
+        val editSecret = editSecretAction
         val reveal = RevealAction()
         val refresh = RefreshAction()
         val preview = PreviewAction()
@@ -152,11 +183,12 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         val cut = CutSecretsAction()
         val copy = CopySecretsAction()
         val paste = PasteSecretsAction()
-        val newEnvironment = NewEnvironmentAction()
+        val newEnvironment = newEnvironmentAction
         installShortcuts(
             IdeActions.ACTION_NEW_ELEMENT to newSecret, // Alt+Insert
+            // On an environment the same keys edit the environment (EditSecretAction hands over to EditEnvironmentAction)
             IdeActions.ACTION_EDIT_SOURCE to editSecret, // F4
-            IdeActions.ACTION_RENAME to editSecret, // Shift+F6: the Edit dialog changes the key
+            IdeActions.ACTION_RENAME to editSecret, // Shift+F6: the Edit dialog changes the key (or the environment's slug)
             IdeActions.ACTION_CUT to cut,
             IdeActions.ACTION_COPY to copy,
             IdeActions.ACTION_PASTE to paste,
@@ -175,9 +207,9 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
             templatePresentation.icon = AllIcons.Actions.Copy
         }
         val popupActions = DefaultActionGroup(
-            newSecret, editSecret, reveal, copyGroup, Separator.create(),
+            useEnvironmentAction, newSecret, editSecret, reveal, copyGroup, Separator.create(),
             cut, copy, paste, moveAction, deleteAction, SyncToCloudflareAction(), Separator.create(),
-            newEnvironment, RotateNowAction(), OverrideAction(), ActionManager.getInstance().getAction("cz.xprees.secrets.AddSecretsToRunConfiguration"),
+            newEnvironment, editEnvironmentAction, deleteEnvironmentAction, RotateNowAction(), OverrideAction(), ActionManager.getInstance().getAction("cz.xprees.secrets.AddSecretsToRunConfiguration"),
             OpenDashboardAction(), Separator.create(), SignInOutAction(), refresh,
         )
         val toolbar = ActionManager.getInstance().createActionToolbar("SecretsToolWindow", toolbarActions, true)
@@ -213,7 +245,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
                 // Open the connection of the project binding right away
                 nodes.firstOrNull()?.let { tree.expandPath(TreePath(arrayOf(root, it))) }
                 rebuilding = false
-                pendingSelection?.let { pendingSelection = null; select(it) }
+                pendingSelection?.let { (location, expand) -> pendingSelection = null; select(location, expand) }
             }, ModalityState.any(), project.disposed)
         }
     }
@@ -246,16 +278,17 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
     // ---- Selecting a secret from elsewhere (editor hints, gutter, after creating one) ------------------------------------
 
     private var rebuilding = false
-    private var pendingSelection: SecretLocation? = null
+    private var pendingSelection: Pair<SecretLocation, Boolean>? = null
     private val afterLoad = HashMap<LazyNode, () -> Unit>()
 
     /**
      * Expands the tree down to [location] (loading each level as needed) and selects the secret, or the deepest node that
-     * exists on the way when the secret isn't there. On the EDT.
+     * exists on the way when the secret isn't there. On the EDT. With [expand] false, an environment ([location] at its root, no
+     * key) is selected without expanding it.
      */
-    fun select(location: SecretLocation) {
+    fun select(location: SecretLocation, expand: Boolean = true) {
         if (rebuilding) {
-            pendingSelection = location
+            pendingSelection = location to expand
             return
         }
         val connection = root.children().asSequence().filterIsInstance<ConnectionNode>().firstOrNull { it.connection.id == location.connectionId }
@@ -266,6 +299,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
             whenLoaded(projectNode) {
                 val environment = childrenOf<EnvironmentNode>(projectNode).firstOrNull { it.environment.slug == location.environment }
                     ?: return@whenLoaded selectNode(projectNode)
+                if (!expand && location.key == null && location.path.trim('/').isEmpty()) return@whenLoaded selectNode(environment)
                 descend(environment, location.path.split('/').filter(String::isNotEmpty), location.key)
             }
         }
@@ -304,6 +338,13 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         (node as? LazyNode)?.takeIf { !it.loading }?.loaded = false
         select(location)
     }
+
+    /**
+     * The node of type [T] on [path] (its last one first), or null. Not `TreeUtil.findObjectInPath`: that looks at the nodes'
+     * user objects, which these nodes don't have, so it never found one.
+     */
+    private inline fun <reified T : SecretsNode> ancestor(path: TreePath?): T? =
+        generateSequence(path) { it.parentPath }.map { it.lastPathComponent }.filterIsInstance<T>().firstOrNull()
 
     private inline fun <reified T : SecretsNode> childrenOf(node: SecretsNode): List<T> = node.children().asSequence().filterIsInstance<T>().toList()
 
@@ -439,6 +480,8 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
                     icon = AllIcons.Nodes.ConfigFolder
                     append(value.environment.name, if (value.bound) SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES else SimpleTextAttributes.REGULAR_ATTRIBUTES)
                     append("  ${value.environment.slug}", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                    // The environment references, run configurations and terminals read (double-click another one to switch)
+                    if (value.bound) append("  " + SecretsBundle.message("toolwindow.environment.in.use"), SimpleTextAttributes.GRAY_ITALIC_ATTRIBUTES)
                     val metadata = value.environment.metadata
                     if (metadata?.rotation?.enabled == true) append("  " + SecretsBundle.message("toolwindow.rotation.on"), SimpleTextAttributes.GRAYED_ITALIC_ATTRIBUTES)
                     if (metadata != null && metadata.description.isNotBlank()) append("  — ${metadata.description.lines().first()}", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
@@ -590,7 +633,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
     }?.let { SecretScope(it.projectId, it.environment, it.path) }
 
     private fun environmentsOf(node: SecretsNode): List<String> =
-        TreeUtil.findObjectInPath(TreePath(node.path), ProjectNode::class.java)?.project?.environments?.map { it.slug }.orEmpty()
+        ancestor<ProjectNode>(TreePath(node.path))?.project?.environments?.map { it.slug }.orEmpty()
 
     /** Opens the confirmation for moving [secrets] to [destination] (it can still be changed there). */
     private fun confirmMove(secrets: List<SecretNode>, destination: SecretScope, copy: Boolean = false) {
@@ -737,7 +780,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         node ?: return null
         val connection = node.connection?.takeIf { it.providerId == CloudflareProvider.ID } ?: return null
         val path = TreePath(node.path)
-        val environment = TreeUtil.findObjectInPath(path, EnvironmentNode::class.java) ?: return null
+        val environment = ancestor<EnvironmentNode>(path) ?: return null
         return CloudflareSync.target(connection, environment.project.id, environment.environment)
     }
 
@@ -787,12 +830,19 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
                 (!node.entry.valueHidden || SecretProvider.byId(node.connection.providerId)?.readsValues == false)
 
         override fun update(e: AnActionEvent) {
+            // F4 / Shift+F6 and the toolbar button on an environment: Edit Environment… (the context menu lists that one itself)
+            if (editsEnvironment(e)) {
+                editEnvironment.present(e)
+                return
+            }
+            e.presentation.text = SecretsBundle.message("action.edit.secret")
             val node = selectedSecret()
             e.presentation.isEnabled = editable(node) && writable(e)
             if (node != null && !editable(node)) e.presentation.description = SecretsBundle.message("edit.secret.not.editable")
         }
 
         override fun actionPerformed(e: AnActionEvent) {
+            if (editsEnvironment(e)) return editEnvironment.perform(e)
             val node = selectedSecret()?.takeIf(::editable) ?: return
             // The secret may live in a subfolder of a recursive listing: change it where it is defined
             val scope = SecretScope(node.scope.projectId, node.entry.environment.ifBlank { node.scope.environment }, node.entry.path)
@@ -806,7 +856,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
     private inner class NewSecretAction : PanelAction(SecretsBundle.message("action.new.secret"), AllIcons.General.Add) {
         private fun context(): Pair<ProjectNode, SecretScope?>? {
             val selection = tree.selectionPath
-            val projectNode = TreeUtil.findObjectInPath(selection, ProjectNode::class.java)
+            val projectNode = ancestor<ProjectNode>(selection)
                 ?: root.children().asSequence().filterIsInstance<ConnectionNode>()
                     .flatMap { childrenOf<ProjectNode>(it).asSequence() }.firstOrNull { it.bound }
                 ?: return null
@@ -820,10 +870,19 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         }
 
         override fun update(e: AnActionEvent) {
+            // On a project (no folder to put a secret in), New / Alt+Insert creates an environment where the provider can
+            if (createsEnvironment(e)) {
+                newEnvironment.present(e)
+                return
+            }
+            e.presentation.text = SecretsBundle.message("action.new.secret")
+            e.presentation.icon = AllIcons.General.Add
+            e.presentation.isVisible = true
             e.presentation.isEnabled = context() != null && writable(e)
         }
 
         override fun actionPerformed(e: AnActionEvent) {
+            if (createsEnvironment(e)) return newEnvironment.perform(e)
             val (projectNode, scope) = context() ?: return
             val binding = binding(projectNode)?.takeIf { it.projectId == projectNode.project.id }
             val environments = projectNode.project.environments.map { it.slug }
@@ -837,22 +896,170 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         }
     }
 
-    /** Creates an environment in the selected project. */
-    private inner class NewEnvironmentAction : PanelAction(SecretsBundle.message("action.new.environment"), AllIcons.Nodes.ConfigFolder) {
-        private fun projectNode(): ProjectNode? = TreeUtil.findObjectInPath(tree.selectionPath, ProjectNode::class.java)
+    /**
+     * Whether the toolbar's New (and Alt+Insert) creates an environment rather than a secret: a project itself is selected (it
+     * has no folder for a secret) and its provider can create environments. The context menu lists New Environment… itself.
+     */
+    internal fun createsEnvironment(e: AnActionEvent): Boolean =
+        !e.isFromContextMenu && (selectedNode() as? ProjectNode)?.let(::canCreateEnvironments) == true
 
-        override fun update(e: AnActionEvent) {
+    private fun providerOf(node: SecretsNode): SecretProvider? = node.connection?.let { SecretProvider.byId(it.providerId) }
+
+    private fun canCreateEnvironments(node: ProjectNode): Boolean =
+        runCatching { providerOf(node)?.canCreateEnvironments(node.connection, node.project.id) }.getOrNull() == true
+
+    private fun canRenameEnvironments(node: EnvironmentNode): Boolean =
+        runCatching { providerOf(node)?.canRenameEnvironments(node.connection, node.project.id) }.getOrNull() == true
+
+    private fun canDeleteEnvironments(node: EnvironmentNode): Boolean =
+        runCatching { providerOf(node)?.canDeleteEnvironments(node.connection, node.project.id) }.getOrNull() == true
+
+    /** Whether Edit Secret's button and shortcuts (F4, Shift+F6) edit the selected environment: its provider can rename it. */
+    private fun editsEnvironment(e: AnActionEvent): Boolean = !e.isFromContextMenu && selectedEnvironment()?.let(::canRenameEnvironments) == true
+
+    /** The selected environment (itself, not something in it), or null. */
+    private fun selectedEnvironment(): EnvironmentNode? = selectedNode() as? EnvironmentNode
+
+    /** Projects carry their environments: marks [node]'s connection for reading its projects again. */
+    private fun reloadProjectsOf(node: SecretsNode) {
+        ancestor<ConnectionNode>(TreePath(node.path))?.takeIf { !it.loading }?.loaded = false
+    }
+
+    /** Creates an environment in the selected project, where its provider can ([SecretProvider.canCreateEnvironments]). */
+    private inner class NewEnvironmentAction : PanelAction(SecretsBundle.message("action.new.environment"), AllIcons.Nodes.ConfigFolder) {
+        private fun projectNode(): ProjectNode? = ancestor<ProjectNode>(tree.selectionPath)?.takeIf(::canCreateEnvironments)
+
+        // New / Edit on the toolbar delegate here: they call these, not update/actionPerformed, which are override-only
+        override fun update(e: AnActionEvent) = present(e)
+
+        override fun actionPerformed(e: AnActionEvent) = perform(e)
+
+        fun present(e: AnActionEvent) {
+            e.presentation.text = SecretsBundle.message("action.new.environment")
+            e.presentation.icon = AllIcons.Nodes.ConfigFolder
             e.presentation.isVisible = projectNode() != null
             e.presentation.isEnabled = projectNode() != null && writable(e)
         }
 
-        override fun actionPerformed(e: AnActionEvent) {
+        fun perform(e: AnActionEvent) {
             val node = projectNode() ?: return
+            if (!SecretsService.getInstance().writesAllowed(node.connection)) return
             NewEnvironmentDialog(project, node.connection, node.project.id, node.project.name, node.project.environments.map { it.slug }) { created ->
-                // Projects carry their environments: read the connection's projects again, then select the new one
-                TreeUtil.findObjectInPath(TreePath(node.path), ConnectionNode::class.java)?.takeIf { !it.loading }?.loaded = false
+                // Read the connection's projects again, then select the new environment
+                reloadProjectsOf(node)
                 select(SecretLocation(node.connection.id, node.project.id, created.slug, "/", null))
             }.show()
+        }
+    }
+
+    /**
+     * Binds the project to [node]'s environment: directly within the bound project, after a confirmation for another project or
+     * connection; production asks first either way ([EnvironmentSwitch], the status bar's path too). Nothing for the environment
+     * already in use. On the EDT.
+     */
+    internal fun useEnvironment(node: EnvironmentNode) {
+        if (!EnvironmentSwitch.bindable(node.connection)) return
+        val bound = EnvironmentSwitch.bindingOf(project, node.connection, node.project.id)
+        if (bound?.environment == node.environment.slug) return
+        val switched = if (bound != null) {
+            EnvironmentSwitch.switchEnvironment(project, node.environment.slug)
+        } else {
+            EnvironmentSwitch.bind(project, node.connection, node.project.id, node.project.name, node.environment.slug, node.environment.name)
+        }
+        // The binding changed, so the tree is built again: select the environment there (left collapsed, as it was)
+        if (switched) select(SecretLocation(node.connection.id, node.project.id, node.environment.slug, "/", null), expand = false)
+    }
+
+    /** *Use This Environment*: what a double-click on an environment does, for the context menu. */
+    private inner class UseEnvironmentAction : PanelAction(SecretsBundle.message("action.use.environment"), AllIcons.Actions.Checked) {
+        override fun update(e: AnActionEvent) {
+            val node = selectedEnvironment()?.takeIf { EnvironmentSwitch.bindable(it.connection) }
+            e.presentation.isVisible = node != null
+            e.presentation.isEnabled = node != null && !node.bound
+            e.presentation.description = SecretsBundle.message("action.use.environment.description")
+        }
+
+        override fun actionPerformed(e: AnActionEvent) {
+            selectedEnvironment()?.let(::useEnvironment)
+        }
+    }
+
+    /** Changes the selected environment's name and slug, where its provider can ([SecretProvider.canRenameEnvironments]). */
+    private inner class EditEnvironmentAction : PanelAction(SecretsBundle.message("action.edit.environment"), AllIcons.Actions.EditSource) {
+        // New / Edit on the toolbar delegate here: they call these, not update/actionPerformed, which are override-only
+        override fun update(e: AnActionEvent) = present(e)
+
+        override fun actionPerformed(e: AnActionEvent) = perform(e)
+
+        fun present(e: AnActionEvent) {
+            val node = selectedEnvironment()?.takeIf(::canRenameEnvironments)
+            e.presentation.text = SecretsBundle.message("action.edit.environment")
+            e.presentation.isVisible = node != null
+            e.presentation.isEnabled = node != null && writable(e)
+        }
+
+        fun perform(e: AnActionEvent) {
+            val node = selectedEnvironment()?.takeIf(::canRenameEnvironments) ?: return
+            if (!SecretsService.getInstance().writesAllowed(node.connection)) return
+            val others = node.project.environments.map { it.slug } - node.environment.slug
+            EditEnvironmentDialog(project, node.connection, node.project.id, node.project.name, node.environment, others) { saved ->
+                reloadProjectsOf(node)
+                select(SecretLocation(node.connection.id, node.project.id, saved.slug, "/", null), expand = false)
+            }.show()
+        }
+    }
+
+    /**
+     * Deletes the selected environment with its secrets, where its provider can ([SecretProvider.canDeleteEnvironments]). The
+     * environment in use is refused (switch to another one first); otherwise the user types its slug to confirm, and a production
+     * environment asks once more.
+     */
+    private inner class DeleteEnvironmentAction : PanelAction(SecretsBundle.message("action.delete.environment"), AllIcons.General.Remove) {
+        override fun update(e: AnActionEvent) {
+            val node = selectedEnvironment()?.takeIf(::canDeleteEnvironments)
+            e.presentation.isVisible = node != null
+            e.presentation.isEnabled = node != null && writable(e)
+        }
+
+        override fun actionPerformed(e: AnActionEvent) {
+            val node = selectedEnvironment()?.takeIf(::canDeleteEnvironments) ?: return
+            if (!SecretsService.getInstance().writesAllowed(node.connection)) return
+            val slug = node.environment.slug
+            val label = "${node.project.name} / ${node.environment.name}"
+            val title = SecretsBundle.message("delete.environment.title")
+            if (EnvironmentSwitch.isBound(project, node.connection, node.project.id, slug)) {
+                Messages.showInfoMessage(project, SecretsBundle.message("delete.environment.bound", label), title)
+                return
+            }
+            val typed = Messages.showInputDialog(
+                project, SecretsBundle.message("delete.environment.message", node.environment.name, slug, node.project.name), title,
+                Messages.getWarningIcon(), null,
+                object : com.intellij.openapi.ui.InputValidator {
+                    override fun checkInput(inputString: String?): Boolean = inputString?.trim() == slug
+
+                    override fun canClose(inputString: String?): Boolean = checkInput(inputString)
+                },
+            )
+            if (typed?.trim() != slug) return
+            if (ProdGuard.needsConfirmation(project, slug) && Messages.showOkCancelDialog(
+                    project, SecretsBundle.message("delete.environment.prod.message", label), SecretsBundle.message("prod.guard.title"),
+                    SecretsBundle.message("delete.environment.ok"), Messages.getCancelButton(), Messages.getWarningIcon(),
+                ) != Messages.OK
+            ) return
+            object : Task.Backgroundable(project, SecretsBundle.message("delete.environment.deleting", label), false) {
+                override fun run(indicator: ProgressIndicator) =
+                    SecretsService.getInstance().deleteEnvironment(node.connection, node.project.id, node.environment)
+
+                override fun onSuccess() {
+                    SecretsNotifications.info(project, SecretsBundle.message("delete.environment.deleted", node.environment.name, node.project.name))
+                    reloadProjectsOf(node)
+                    // The environment is gone: this lands on its project
+                    select(SecretLocation(node.connection.id, node.project.id, slug, "/", null), expand = false)
+                }
+
+                override fun onThrowable(error: Throwable) =
+                    SecretsNotifications.error(project, SecretsBundle.message("delete.environment.failed", label), error.message ?: error.toString())
+            }.queue()
         }
     }
 
@@ -867,7 +1074,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
             selectedSecret()?.takeIf { it.entry.metadata?.rotation?.managed == true && it.entry.origin == SecretOrigin.LOCAL }?.let { node ->
                 return RotationTarget(node.connection, sourceOf(node), node.entry.key, node.entry.key)
             }
-            val node = TreeUtil.findObjectInPath(tree.selectionPath, EnvironmentNode::class.java)?.takeIf { it.environment.metadata?.rotation?.enabled == true }
+            val node = ancestor<EnvironmentNode>(tree.selectionPath)?.takeIf { it.environment.metadata?.rotation?.enabled == true }
                 ?: return null
             return RotationTarget(node.connection, node.scope, null, "${node.project.name} / ${node.environment.name}")
         }
@@ -1000,6 +1207,8 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
             val lines = selectedNodes().mapNotNull { node ->
                 val reference = referenceOf(node) ?: return@mapNotNull null
                 val name = reference.key ?: cz.xprees.secrets.ui.actions.AddSecretsToRunConfigurationAction.SCOPE_VARIABLE
+                // A name with a line break or `=` would turn into other lines or names in the paste: left out
+                if (!cz.xprees.secrets.core.resolve.EnvNames.isProcessName(name)) return@mapNotNull null
                 "$name=${reference.format()}"
             }.distinct()
             if (lines.isNotEmpty()) CopyPasteManager.getInstance().setContents(StringSelection(lines.joinToString("\n")))
@@ -1022,7 +1231,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
                 else -> null
             }
             // The project node above the selection knows the organization the dashboard URL needs
-            val organizationId = TreeUtil.findObjectInPath(tree.selectionPath, ProjectNode::class.java)?.project?.organizationId
+            val organizationId = ancestor<ProjectNode>(tree.selectionPath)?.project?.organizationId
             val key = (node as? SecretNode)?.entry?.key
             SecretProvider.byId(connection.providerId)?.dashboardUrl(connection, scope, organizationId, key)?.let(BrowserUtil::browse)
         }
@@ -1037,7 +1246,7 @@ class SecretsToolWindowPanel(private val project: Project) : SimpleToolWindowPan
         }
 
         override fun actionPerformed(e: AnActionEvent) {
-            val node = TreeUtil.findObjectInPath(tree.selectionPath, ConnectionNode::class.java)
+            val node = ancestor<ConnectionNode>(tree.selectionPath)
                 ?: root.firstChild as? ConnectionNode ?: return
             if (node.signedIn) SignInHelper.signOut(project, node.connection) else signIn(node.connection)
         }

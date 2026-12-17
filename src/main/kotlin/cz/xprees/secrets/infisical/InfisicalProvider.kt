@@ -72,6 +72,16 @@ class InfisicalProvider : SecretProvider {
     /** A secret a secret rotation writes: the hover shows the rotation's name and schedule (read on demand). */
     override fun hasSecretDetails(connection: SecretConnection, entry: SecretEntry?): Boolean = entry?.metadata?.rotation?.managed == true
 
+    // Environments are project settings with a name and a slug: created, updated and deleted through /api/v1/projects/{id}/environments.
+    // An OAuth connection only has the secrets:read scope, so it can't.
+    override val canCreateEnvironments: Boolean get() = true
+    override val canRenameEnvironments: Boolean get() = true
+    override val canDeleteEnvironments: Boolean get() = true
+
+    override fun canCreateEnvironments(connection: SecretConnection, projectId: String): Boolean = connection.authMethodId != InfisicalAuthMethods.OAUTH
+    override fun canRenameEnvironments(connection: SecretConnection, projectId: String): Boolean = connection.authMethodId != InfisicalAuthMethods.OAUTH
+    override fun canDeleteEnvironments(connection: SecretConnection, projectId: String): Boolean = connection.authMethodId != InfisicalAuthMethods.OAUTH
+
     companion object {
         const val ID = "infisical"
         const val US_CLOUD = "https://app.infisical.com"
@@ -310,6 +320,16 @@ class InfisicalClient(private val connection: SecretConnection) : SecretsClient 
     override fun createEnvironment(projectId: String, name: String, slug: String): ProviderEnvironment {
         checkWritable("environments")
         return auth.withToken { api.createEnvironment(it, projectId, name, slug) }
+    }
+
+    override fun renameEnvironment(projectId: String, environment: ProviderEnvironment, name: String, slug: String): ProviderEnvironment {
+        checkWritable("environments")
+        return auth.withToken { api.updateEnvironment(it, projectId, environment, name, slug) }
+    }
+
+    override fun deleteEnvironment(projectId: String, environment: ProviderEnvironment) {
+        checkWritable("environments")
+        auth.withToken { api.deleteEnvironment(it, projectId, environment) }
     }
 
     // OAuth applications only offer the secrets:read scope

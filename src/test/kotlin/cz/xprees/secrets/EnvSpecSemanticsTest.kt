@@ -163,4 +163,33 @@ class EnvSpecSemanticsTest {
         val call = EnvSpecParser.parse("# @type=enum(a, b)\nA=\n").items.single().decorator("type")!!.value as EnvSpecValue.Call
         assertThat(call.positional).hasSize(2)
     }
+
+    /** ENV-18: a `matches=` pattern from the file used to run unbounded (on the EDT at launch); now it gives up after ~100 ms. */
+    @Test(timeout = 5_000)
+    fun `a catastrophic matches= pattern is bounded and reported as unchecked (ENV-18)`() {
+        val parsed = type("string(matches=\"^(.*?){1,40}!\")") as EnvSpecType.Parsed.Ok
+        val value = "a".repeat(40)
+        val started = System.nanoTime()
+        assertThat(parsed.type.verdict(value)).describedAs("couldn't check").isNull()
+        assertThat(parsed.type.accepts(value)).describedAs("not a mismatch").isTrue()
+        assertThat((System.nanoTime() - started) / 1_000_000).isLessThan(2_000)
+        // Launch checks: a warning of its own, not a mismatch
+        val file = EnvSpecParser.parse("# @type=string(matches=\"^(.*?){1,40}!\")\nSLOW=\n# @type=port\nPORT=\n")
+        val check = EnvSpecLayers.of(listOf(file)).check(mapOf("SLOW" to value, "PORT" to "x"))
+        assertThat(check.typeUnchecked.map { it.first }).containsExactly("SLOW")
+        assertThat(check.typeMismatches.map { it.first }).containsExactly("PORT")
+        // The editor: a warning on the static value
+        assertThat(validate("# @type=string(matches=\"^(.*?){1,40}!\")\nSLOW=$value\n").map { it.code }).containsExactly(Code.TYPE_NOT_CHECKED)
+        // An ordinary pattern still answers
+        assertThat(accepts("string(matches=\"^a+!\")", "aa!")).isTrue()
+        assertThat((type("string(matches=\"^a+!\")") as EnvSpecType.Parsed.Ok).type.verdict("aa")).isFalse()
+    }
+
+    @Test
+    fun `a bounded match is cancellable and times out by itself (ENV-18)`() {
+        val evil = Regex("^(.*?){1,40}!")
+        val error = runCatching { cz.xprees.secrets.core.envspec.BoundedRegex.containsMatchIn(evil, "a".repeat(40), timeoutMs = 20) }.exceptionOrNull()
+        assertThat(error).isInstanceOf(cz.xprees.secrets.core.envspec.BoundedRegex.Timeout::class.java)
+        assertThat(cz.xprees.secrets.core.envspec.BoundedRegex.containsMatchIn(Regex("b+"), "aabba")).isTrue()
+    }
 }

@@ -19,6 +19,7 @@ import cz.xprees.secrets.core.resolve.ProdGuard
 import cz.xprees.secrets.core.resolve.SecretBindingService
 import cz.xprees.secrets.core.settings.ProjectSecretsSettings
 import cz.xprees.secrets.core.settings.SecretsAppSettings
+import cz.xprees.secrets.ui.EnvironmentSwitch
 import cz.xprees.secrets.ui.settings.SecretsConfigurable
 import javax.swing.Icon
 
@@ -93,8 +94,9 @@ class SecretsStatusBarWidget(private val project: Project) : StatusBarWidget, St
                 doFinalStep {
                     when (selectedValue) {
                         SETTINGS_ITEM -> SecretsConfigurable.show(project)
-                        DEFAULT_ITEM -> ProjectSecretsSettings.getInstance(project).update { this.environment = null }
-                        else -> ProjectSecretsSettings.getInstance(project).update { this.environment = selectedValue }
+                        // The same path as the tool window's double-click: production asks first
+                        DEFAULT_ITEM -> EnvironmentSwitch.switchEnvironment(project, null)
+                        else -> EnvironmentSwitch.switchEnvironment(project, selectedValue)
                     }
                 }
                 return PopupStep.FINAL_CHOICE

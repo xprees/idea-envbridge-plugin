@@ -8,12 +8,12 @@ import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressManager
 import cz.xprees.secrets.core.auth.CredentialVault
 import cz.xprees.secrets.core.model.SecretConnection
+import cz.xprees.secrets.core.provider.CliLookup
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.provider.SecretProviderException.Kind
 import cz.xprees.secrets.core.provider.SignInInteraction
 import cz.xprees.secrets.onepassword.OnePasswordJson.str
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
@@ -120,7 +120,7 @@ class OnePasswordCli(private val connection: SecretConnection, private val servi
             add("json")
             if (!serviceAccount) connection.option(OnePasswordAuthMethods.OPTION_ACCOUNT)?.let { add("--account"); add(it) }
         }
-        val builder = ProcessBuilder(command)
+        val builder = ProcessBuilder(command).directory(CliLookup.workingDirectory())
         val env = builder.environment()
         env.keys.removeIf { key -> key in CONFLICTING || key.startsWith("OP_SESSION_") || (serviceAccount && key == "OP_ACCOUNT") }
         if (serviceAccount) {
@@ -184,9 +184,9 @@ class OnePasswordCli(private val connection: SecretConnection, private val servi
     /** The `op` binary: the connection's, else found on PATH or in the usual install locations. */
     fun executable(): Path {
         connection.option(OnePasswordAuthMethods.OPTION_OP_PATH)?.let { configured ->
-            val path = runCatching { Path.of(configured.trim()) }.getOrNull()
-            if (path == null || !Files.isRegularFile(path)) {
-                throw SecretProviderException(Kind.CONFIGURATION, "The 1Password CLI was not found at '$configured'; check the connection's settings. $INSTALL_HINT")
+            val path = CliLookup.configured(configured)
+            if (path == null) {
+                throw SecretProviderException(Kind.CONFIGURATION, "The 1Password CLI was not found at '$configured'; enter its full (absolute) path in the connection's settings. $INSTALL_HINT")
             }
             return path
         }
@@ -266,13 +266,15 @@ class OnePasswordCli(private val connection: SecretConnection, private val servi
         @Volatile
         var timeoutMs: Long? = null
 
-        /** Where to look for `op` besides PATH (an IDE started from the Dock or Start menu may not have the shell's PATH). */
-        fun candidates(): List<Path> {
+        /**
+         * Where to look for `op`: the absolute directories of [path] (never relative ones, nor a project's `node_modules/.bin`;
+         * see [CliLookup]), then the usual install locations (an IDE started from the Dock or Start menu may not have the shell's PATH).
+         */
+        fun candidates(path: String? = System.getenv("PATH")): List<Path> {
             val home = System.getProperty("user.home").orEmpty()
             val windows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
             val names = if (windows) listOf("op.exe") else listOf("op")
-            val fromPath = System.getenv("PATH").orEmpty().split(File.pathSeparatorChar).filter { it.isNotBlank() }
-                .flatMap { dir -> names.map { runCatching { Path.of(dir, it) }.getOrNull() } }.filterNotNull()
+            val fromPath = CliLookup.onPath(names, path)
             val usual = if (windows) {
                 listOfNotNull(
                     System.getenv("LOCALAPPDATA")?.let { Path.of(it, "Microsoft", "WinGet", "Links", "op.exe") },

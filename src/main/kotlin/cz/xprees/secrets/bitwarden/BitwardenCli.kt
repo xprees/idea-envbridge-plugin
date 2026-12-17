@@ -18,11 +18,11 @@ import cz.xprees.secrets.bitwarden.BitwardenApi.Companion.str
 import cz.xprees.secrets.core.auth.CredentialVault
 import cz.xprees.secrets.core.auth.TokenSet
 import cz.xprees.secrets.core.model.SecretConnection
+import cz.xprees.secrets.core.provider.CliLookup
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.provider.SecretProviderException.Kind
 import cz.xprees.secrets.core.provider.SignInInteraction
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
@@ -361,7 +361,8 @@ class BitwardenCli(private val connection: SecretConnection) : BitwardenBackend 
         val executable = executable()
         val dir = appDataDir()
         Files.createDirectories(dir)
-        val builder = ProcessBuilder(listOf(executable.toString()) + args)
+        // runs in its own app data directory, never the IDE's working directory (which may be the project)
+        val builder = ProcessBuilder(listOf(executable.toString()) + args).directory(dir.toFile())
         val env = builder.environment()
         env.keys.removeIf { it.startsWith("BW_") || it == "BITWARDENCLI_APPDATA_DIR" }
         env["BITWARDENCLI_APPDATA_DIR"] = dir.toString()
@@ -419,13 +420,13 @@ class BitwardenCli(private val connection: SecretConnection) : BitwardenBackend 
     /** The `bw` binary: the connection's, else found on PATH or in the usual install locations. */
     fun executable(): Path = executableOrNull() ?: throw SecretProviderException(
         Kind.CONFIGURATION,
-        connection.option(BitwardenAuthMethods.OPTION_BW_PATH)?.let { "The Bitwarden CLI was not found at '$it'; check the connection's settings. $INSTALL_HINT" }
+        connection.option(BitwardenAuthMethods.OPTION_BW_PATH)?.let { "The Bitwarden CLI was not found at '$it'; enter its full (absolute) path in the connection's settings. $INSTALL_HINT" }
             ?: "The Bitwarden CLI (bw) was not found. $INSTALL_HINT",
     )
 
     private fun executableOrNull(): Path? {
         connection.option(BitwardenAuthMethods.OPTION_BW_PATH)?.let { configured ->
-            return runCatching { Path.of(configured.trim()) }.getOrNull()?.takeIf { Files.isRegularFile(it) }
+            return CliLookup.configured(configured)
         }
         return findOnPath()
     }
@@ -593,13 +594,15 @@ class BitwardenCli(private val connection: SecretConnection) : BitwardenBackend 
             return value
         }
 
-        /** Where to look for `bw` besides PATH (npm's global bin, Homebrew, snap, Chocolatey / Scoop / winget). */
-        fun candidates(): List<Path> {
+        /**
+         * Where to look for `bw`: the absolute directories of [path] (never relative ones, nor a project's `node_modules/.bin`;
+         * see [CliLookup]), then the usual install locations (npm's global bin, Homebrew, snap, Chocolatey / Scoop / winget).
+         */
+        fun candidates(path: String? = System.getenv("PATH")): List<Path> {
             val home = System.getProperty("user.home").orEmpty()
             val windows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
             val names = if (windows) listOf("bw.exe", "bw.cmd") else listOf("bw")
-            val fromPath = System.getenv("PATH").orEmpty().split(File.pathSeparatorChar).filter { it.isNotBlank() }
-                .flatMap { dir -> names.map { runCatching { Path.of(dir, it) }.getOrNull() } }.filterNotNull()
+            val fromPath = CliLookup.onPath(names, path)
             val usual = if (windows) {
                 listOfNotNull(
                     System.getenv("APPDATA")?.let { Path.of(it, "npm", "bw.cmd") },

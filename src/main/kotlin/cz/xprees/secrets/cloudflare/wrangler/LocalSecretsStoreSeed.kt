@@ -10,6 +10,7 @@ import cz.xprees.secrets.cloudflare.CloudflareSync
 import cz.xprees.secrets.core.model.SecretValue
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.resolve.ProdGuard
+import cz.xprees.secrets.core.resolve.ProjectTrust
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
@@ -121,7 +122,7 @@ object LocalSecretsStoreSeed {
         val chosen = rows.filter { it.selected && it.enabled }
         if (chosen.isEmpty()) return Report(refused = SecretsBundle.message("devvars.nothing.selected"))
         // Wrangler is the project's own code: only in a project the user trusts
-        if (!com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project)) return Report(refused = SecretsBundle.message("seed.untrusted"))
+        if (!ProjectTrust.isTrusted(project)) return Report(refused = SecretsBundle.message("seed.untrusted"))
         val wrangler = wranglerExecutable(config.parent, project.basePath?.let { Path.of(it) })
             ?: return Report(refused = SecretsBundle.message("seed.no.wrangler"))
         if (ProdGuard.needsConfirmation(project, source.scope.environment) && !confirmProduction()) return Report(refused = SecretsBundle.message("devvars.cancelled"))

@@ -209,6 +209,53 @@ class MockDoppler : AutoCloseable {
                 respond(exchange, 200, """{"config":{"name":"$name","environment":"$environment","root":false},"success":true}""")
             }
 
+            // Environments: renaming one renames its root config and the prefix of its branch configs; deleting one deletes them all
+            path == "/v3/environments/environment" && method == "PUT" -> {
+                val project = json.get("project")?.asString ?: return respond(exchange, 400, error("Missing project"))
+                val environment = json.get("environment")?.asString ?: return respond(exchange, 400, error("Missing environment"))
+                val slug = json.get("slug")?.asString ?: environment
+                val list = configs[project] ?: return respond(exchange, 404, error("Could not find requested project"))
+                if (list.none { it.environment == environment && it.root }) return respond(exchange, 404, error("Could not find requested environment"))
+                if (slug != environment && list.any { it.environment == slug }) return respond(exchange, 400, error("Environment slug already exists"))
+                list.filter { it.environment == environment }.forEach { old ->
+                    val name = if (old.root) slug else slug + old.name.removePrefix(environment)
+                    list[list.indexOf(old)] = Config(name, slug, old.root)
+                    secrets.remove("$project/${old.name}")?.let { secrets["$project/$name"] = it }
+                }
+                respond(exchange, 200, """{"environment":{"id":"$slug","slug":"$slug","name":"$slug","project":"$project"},"success":true}""")
+            }
+
+            path == "/v3/environments/environment" && method == "DELETE" -> {
+                val project = query["project"] ?: return respond(exchange, 400, error("Missing project"))
+                val environment = query["environment"] ?: return respond(exchange, 400, error("Missing environment"))
+                val list = configs[project] ?: return respond(exchange, 404, error("Could not find requested project"))
+                val gone = list.filter { it.environment == environment }
+                if (gone.isEmpty()) return respond(exchange, 404, error("Could not find requested environment"))
+                list.removeAll(gone.toSet())
+                gone.forEach { secrets.remove("$project/${it.name}") }
+                respond(exchange, 200, """{"success":true}""")
+            }
+
+            // Branch configs: renamed and deleted one by one (root configs can't be)
+            path == "/v3/configs/config" && (method == "POST" || method == "DELETE") -> {
+                val project = query["project"] ?: return respond(exchange, 400, error("Missing project"))
+                val config = query["config"] ?: return respond(exchange, 400, error("Missing config"))
+                val list = configs[project] ?: return respond(exchange, 404, error("Could not find requested project"))
+                val old = list.firstOrNull { it.name == config } ?: return respond(exchange, 404, error("Could not find requested config"))
+                if (old.root) return respond(exchange, 400, error("Root configs can't be ${if (method == "DELETE") "deleted" else "renamed"}"))
+                if (method == "DELETE") {
+                    list.remove(old)
+                    secrets.remove("$project/$config")
+                    return respond(exchange, 200, """{"success":true}""")
+                }
+                val name = json.get("name")?.asString ?: return respond(exchange, 400, error("Missing name"))
+                if (!name.startsWith(old.environment + "_")) return respond(exchange, 400, error("Config name must be prefixed with the environment"))
+                if (list.any { it.name == name }) return respond(exchange, 400, error("A config named $name already exists"))
+                list[list.indexOf(old)] = Config(name, old.environment, false)
+                secrets.remove("$project/$config")?.let { secrets["$project/$name"] = it }
+                respond(exchange, 200, """{"config":{"name":"$name","environment":"${old.environment}","root":false},"success":true}""")
+            }
+
             path == "/v3/configs/config/secrets" && method == "GET" -> {
                 val project = query["project"] ?: token.project
                 val config = query["config"] ?: token.config

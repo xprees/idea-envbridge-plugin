@@ -101,6 +101,48 @@ class DotEnvPlatformTest : BasePlatformTestCase() {
         assertThat(myFixture.completeBasic()?.map { it.lookupString }).containsExactly("BACKEND_ONLY")
     }
 
+    fun `test a binding comment completes the schemes, the bound provider first`() {
+        myFixture.configureByText(".env", "API_URL=http://localhost # <caret>\n")
+        val items = myFixture.completeBasic().orEmpty()
+        val schemes = items.map { it.lookupString }
+        assertThat(schemes.first()).isEqualTo("infisical://")
+        assertThat(schemes).contains("doppler://", "vault://", "op://")
+        val presentation = com.intellij.codeInsight.lookup.LookupElementPresentation.renderElement(items.first())
+        assertThat(presentation.isItemTextBold).isTrue()
+        assertThat(presentation.typeText).contains("bound")
+        // Read-only providers can't be read from, so they aren't offered
+        assertThat(schemes).noneMatch { it.startsWith("cloudflare") }
+
+        // Only the schemes in a binding comment, not the file's other words
+        assertThat(schemes).allMatch { it.endsWith("://") }
+
+        myFixture.configureByText(".env", "API_URL=http://localhost #inf<caret>\n")
+        assertThat(myFixture.completeBasic()).isNull()
+        myFixture.checkResult("API_URL=http://localhost # infisical://<caret>\n")
+
+        myFixture.configureByText(".env", "API_URL=http://localhost # inf<caret>\n")
+        assertThat(myFixture.completeBasic()).isNull()
+        myFixture.checkResult("API_URL=http://localhost # infisical://<caret>\n")
+        // An empty value takes a scheme too
+        myFixture.configureByText(".env", "DB_PASSWORD=dop<caret>\n")
+        assertThat(myFixture.completeBasic()).isNull()
+        myFixture.checkResult("DB_PASSWORD=doppler://<caret>\n")
+        // Elsewhere: nothing
+        myFixture.configureByText("notes.txt", "API_URL=http://localhost # <caret>\n")
+        assertThat(myFixture.completeBasic().orEmpty().map { it.lookupString }).doesNotContain("infisical://")
+    }
+
+    fun `test typing the hash of a binding comment opens the popup with the schemes`() {
+        val opens = cz.xprees.secrets.editor.SecretKeyAutoPopup::opensSchemes
+        assertThat(opens("API_URL=http://localhost #")).isTrue()
+        assertThat(opens("API_URL= # ")).isTrue()
+        assertThat(opens("API_URL= # i")).isTrue()
+        // Already open, a plain comment, the value itself, a comment line
+        assertThat(opens("API_URL= # in")).isFalse()
+        assertThat(opens("API_URL=i")).isFalse()
+        assertThat(opens("# i")).isFalse()
+    }
+
     fun `test the comment above a variable is found for extracting`() {
         val text = "# unrelated\n\n# Base URL of the deployed Cloudflare export-zip worker.\n#   Leave empty to use the legacy local zip cron.\nEXPORT_WORKER_URL=https://export.example.app\n" +
             "# OLD_KEY=1\nNEXT=2\nNONE=3\n"
@@ -198,8 +240,53 @@ class DotEnvPlatformTest : BasePlatformTestCase() {
     }
 
     fun `test the terminal handoff is taken once`() {
-        TerminalSecretsHandoff.offer(mapOf("A" to "1"))
-        assertThat(TerminalSecretsHandoff.take()).containsEntry("A", "1")
-        assertThat(TerminalSecretsHandoff.take()).isNull()
+        TerminalSecretsHandoff.offer(project, mapOf("A" to "1"))
+        assertThat(TerminalSecretsHandoff.take(project)).containsEntry("A", "1")
+        assertThat(TerminalSecretsHandoff.take(project)).isNull()
+    }
+
+    /** A stand-in for a second open project: only its identity matters to the handoff. */
+    private fun otherProject(): com.intellij.openapi.project.Project = java.lang.reflect.Proxy.newProxyInstance(
+        javaClass.classLoader,
+        arrayOf(com.intellij.openapi.project.Project::class.java),
+    ) { proxy, method, args ->
+        when (method.name) {
+            "equals" -> proxy === args?.get(0)
+            "hashCode" -> System.identityHashCode(proxy)
+            "toString" -> "other project"
+            "isDisposed" -> false
+            else -> throw UnsupportedOperationException(method.name)
+        }
+    } as com.intellij.openapi.project.Project
+
+    // ENV-20: the offer belongs to the project it was made for, and is withdrawn on expiry or when its tab failed
+    fun `test the terminal handoff goes only to the project it was made for, and is withdrawn on expiry or failure`() {
+        val other = otherProject()
+        var taken = 0
+        TerminalSecretsHandoff.offer(other, mapOf("SECRET" to "a"), onTaken = { taken++ })
+        try {
+            // a shell starting in this project's terminal doesn't get the other project's secrets, nor consume them
+            assertThat(TerminalSecretsHandoff.take(project)).isNull()
+            assertThat(cz.xprees.secrets.terminal.SecretsTerminalCustomizer.environmentForNewTab(project)).doesNotContainKey("SECRET")
+            assertThat(TerminalSecretsHandoff.take(other)).containsEntry("SECRET", "a")
+            assertThat(taken).isEqualTo(1)
+
+            // a failed tab withdraws its own offer only: an older token never removes a newer offer
+            val old = TerminalSecretsHandoff.offer(project, mapOf("A" to "1"))
+            val current = TerminalSecretsHandoff.offer(project, mapOf("A" to "2"))
+            assertThat(TerminalSecretsHandoff.withdraw(project, old)).isFalse()
+            assertThat(TerminalSecretsHandoff.withdraw(project, current)).isTrue()
+            assertThat(TerminalSecretsHandoff.take(project)).isNull()
+
+            // an offer no tab takes expires: it is cleared, and the action is told (it reports the failure)
+            TerminalSecretsHandoff.ttlMs = 50
+            val expired = java.util.concurrent.CountDownLatch(1)
+            TerminalSecretsHandoff.offer(project, mapOf("A" to "3"), onExpired = { expired.countDown() })
+            assertThat(expired.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+            assertThat(TerminalSecretsHandoff.take(project)).isNull()
+        } finally {
+            TerminalSecretsHandoff.ttlMs = 30_000L
+            TerminalSecretsHandoff.clear()
+        }
     }
 }

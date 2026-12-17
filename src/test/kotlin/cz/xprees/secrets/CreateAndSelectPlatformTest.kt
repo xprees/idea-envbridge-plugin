@@ -246,7 +246,7 @@ class CreateAndSelectPlatformTest : BasePlatformTestCase() {
         assertThat(SecretsService.getInstance().allFolders(connection, "p1", "dev")).containsExactly("/", "/backend", "/backend/api")
     }
 
-    fun `test production is the project's pick when set, otherwise the name pattern, and the prompt can be turned off`() {
+    fun `test production is the name pattern plus the project's picks, and the prompt can be turned off`() {
         val settings = ProjectSecretsSettings.getInstance(project)
         val app = SecretsAppSettings.getInstance().state
         try {
@@ -256,7 +256,7 @@ class CreateAndSelectPlatformTest : BasePlatformTestCase() {
             settings.update { productionEnvironments = "main, eu-live" }
             assertThat(ProdGuard.isProduction(project, "main")).isTrue()
             assertThat(ProdGuard.isProduction(project, "eu-live")).isTrue()
-            assertThat(ProdGuard.isProduction(project, "prod")).isFalse()
+            assertThat(ProdGuard.isProduction(project, "prod")).describedAs("the project list adds to the pattern, never replaces it").isTrue()
             assertThat(ProdGuard.needsConfirmation(project, "main")).isTrue()
             app.prodGuardEnabled = false
             assertThat(ProdGuard.needsConfirmation(project, "main")).isFalse()

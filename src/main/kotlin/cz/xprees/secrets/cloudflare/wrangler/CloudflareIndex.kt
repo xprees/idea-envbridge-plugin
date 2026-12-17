@@ -13,6 +13,7 @@ import cz.xprees.secrets.cloudflare.CloudflareSync
 import cz.xprees.secrets.core.model.SecretConnection
 import cz.xprees.secrets.core.model.SecretScope
 import cz.xprees.secrets.core.resolve.KeysIndex
+import cz.xprees.secrets.core.resolve.ProjectTrust
 import cz.xprees.secrets.core.resolve.SecretsService
 import cz.xprees.secrets.core.settings.SecretsAppSettings
 import java.util.concurrent.ConcurrentHashMap
@@ -81,7 +82,8 @@ class CloudflareIndex(private val project: Project) : Disposable {
     }
 
     fun refreshAsync() {
-        if (project.isDisposed || !loading.compareAndSet(false, true)) return
+        // Started on its own when a Wrangler file opens: nothing is listed for a project that isn't trusted
+        if (project.isDisposed || !ProjectTrust.allowsBackground(project, "Cloudflare index") || !loading.compareAndSet(false, true)) return
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
                 val loaded = load()
@@ -130,6 +132,7 @@ class CloudflareIndex(private val project: Project) : Disposable {
         if (script in account.workers) readWorker(account, script, WorkerKey(account.connection.id, account.id, script)) else null
 
     private fun readWorker(account: Account, script: String, key: WorkerKey): Set<String>? {
+        if (!ProjectTrust.allowsBackground(project, "Worker secret names")) return null
         val scope = SecretScope(account.id, CloudflareGrammar.environment(CloudflareGrammar.WORKER, script), "/")
         val names = runCatching {
             SecretsService.getInstance().secrets(account.connection, scope, maxAgeMs = KeysIndex.refreshIntervalMs()).map { it.key }.toSet()
@@ -144,6 +147,7 @@ class CloudflareIndex(private val project: Project) : Disposable {
 
     /** Off the EDT. Connections without a token, or that fail to list, are left out (the editor stays quiet about them). */
     private fun load(): Snapshot {
+        if (!ProjectTrust.allowsBackground(project, "Cloudflare index")) return Snapshot(emptyList(), 0L)
         val service = SecretsService.getInstance()
         val maxAge = KeysIndex.refreshIntervalMs()
         val accounts = SecretsAppSettings.getInstance().connections.filter { it.providerId == CloudflareProvider.ID }.flatMap { connection ->

@@ -143,10 +143,11 @@ object EnvSpecValidation {
             is EnvSpecType.Parsed.Ok -> {
                 val literal = item.value as? EnvSpecValue.Literal
                 // Only static values; an empty string isn't checked (that's for @required)
-                if (literal == null || literal.value.isEmpty() || parsed.type.accepts(literal.value)) {
-                    emptyList()
-                } else {
-                    listOf(EnvSpecDiagnostic(Code.TYPE_MISMATCH, Severity.WARNING, literal.range, listOf(item.key, parsed.type.expected)))
+                if (literal == null || literal.value.isEmpty()) return emptyList()
+                when (parsed.type.verdict(literal.value)) {
+                    true -> emptyList()
+                    false -> listOf(EnvSpecDiagnostic(Code.TYPE_MISMATCH, Severity.WARNING, literal.range, listOf(item.key, parsed.type.expected)))
+                    null -> listOf(EnvSpecDiagnostic(Code.TYPE_NOT_CHECKED, Severity.WARNING, literal.range, listOf(item.key, parsed.type.expected)))
                 }
             }
         }

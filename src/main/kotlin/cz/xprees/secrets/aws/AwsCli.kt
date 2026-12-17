@@ -4,10 +4,10 @@ import com.google.gson.JsonParser
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressManager
+import cz.xprees.secrets.core.provider.CliLookup
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.provider.SecretProviderException.Kind
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
@@ -47,7 +47,7 @@ class AwsCli(private val configuredPath: String?) {
 
     private fun run(args: List<String>, profile: String, cancelled: () -> Boolean): String {
         val executable = executable()
-        val builder = ProcessBuilder(listOf(executable.toString()) + args)
+        val builder = ProcessBuilder(listOf(executable.toString()) + args).directory(CliLookup.workingDirectory())
         builder.environment().keys.removeIf { it in CONFLICTING }
         val process = try {
             builder.start()
@@ -85,9 +85,9 @@ class AwsCli(private val configuredPath: String?) {
     /** The `aws` binary: the connection's, else found on PATH or in the usual install locations. */
     fun executable(): Path {
         configuredPath?.takeIf { it.isNotBlank() }?.let { configured ->
-            val path = runCatching { Path.of(configured.trim()) }.getOrNull()
-            if (path == null || !Files.isRegularFile(path)) {
-                throw SecretProviderException(Kind.CONFIGURATION, "The AWS CLI was not found at '$configured'; check the connection's settings. $INSTALL_HINT")
+            val path = CliLookup.configured(configured)
+            if (path == null) {
+                throw SecretProviderException(Kind.CONFIGURATION, "The AWS CLI was not found at '$configured'; enter its full (absolute) path in the connection's settings. $INSTALL_HINT")
             }
             return path
         }
@@ -136,13 +136,15 @@ class AwsCli(private val configuredPath: String?) {
         @Volatile
         var timeoutMs: Long = 60_000L
 
-        /** Where to look for `aws` besides PATH (an IDE started from the Dock or Start menu may not have the shell's PATH). */
-        private fun candidates(): List<Path> {
+        /**
+         * Where to look for `aws`: the absolute directories of [path] (never relative ones, nor a project's `node_modules/.bin`;
+         * see [CliLookup]), then the usual install locations (an IDE started from the Dock or Start menu may not have the shell's PATH).
+         */
+        internal fun candidates(path: String? = System.getenv("PATH")): List<Path> {
             val home = System.getProperty("user.home")
             val windows = System.getProperty("os.name").orEmpty().startsWith("Windows")
             val names = if (windows) listOf("aws.exe", "aws.cmd") else listOf("aws")
-            val fromPath = System.getenv("PATH").orEmpty().split(File.pathSeparatorChar).filter { it.isNotBlank() }
-                .flatMap { dir -> names.map { runCatching { Path.of(dir, it) }.getOrNull() } }.filterNotNull()
+            val fromPath = CliLookup.onPath(names, path)
             val usual = if (windows) {
                 listOfNotNull(System.getenv("ProgramFiles")).map { Path.of(it, "Amazon", "AWSCLIV2", "aws.exe") }
             } else {

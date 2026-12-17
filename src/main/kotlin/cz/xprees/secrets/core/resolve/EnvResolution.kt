@@ -10,7 +10,9 @@ import cz.xprees.secrets.core.reference.SecretReference
  *
  * - plain values stay as they are and win over everything else;
  * - `KEY=infisical://…` references are replaced by the secret's value;
- * - scope imports (a value whose last segment is `*`, or `**` with subfolders) add every secret of their scope and are not passed on themselves.
+ * - scope imports (a value whose last segment is `*`, or `**` with subfolders) add every secret of their scope and are not passed on themselves;
+ * - a name from a secret manager (or a reference's variable) that no process environment can hold ([EnvNames.isProcessName]:
+ *   empty, `=`, NUL, control characters) is left out with a warning. Sinks that write names into text check more strictly.
  *
  * Pure logic: fetching is a parameter, so this is shared by every provider and unit tested without a network.
  */
@@ -205,8 +207,13 @@ object EnvResolution {
         for (import in plan.scopes) {
             val scope = import.reference.scope(variableDefaults?.invoke(import.variable, import.reference) ?: defaults(import.reference))
             for (secret in secretsOf(import.reference, scope)) {
+                // The secret manager chooses these names: one no process environment can hold never reaches a sink
+                if (!EnvNames.isProcessName(secret.key)) {
+                    warnings += invalidName(secret.key, scope)
+                    continue
+                }
                 if (secret.valueHidden) {
-                    warnings += "${secret.key} (${describe(scope)}): no permission to read its value, left out"
+                    warnings += "${EnvNames.display(secret.key)} (${describe(scope)}): no permission to read its value, left out"
                     continue
                 }
                 environment[secret.key] = secret.value.reveal()
@@ -215,6 +222,11 @@ object EnvResolution {
         }
         for ((name, reference) in plan.references) {
             val scope = reference.scope(variableDefaults?.invoke(name, reference) ?: defaults(reference))
+            // Terminal references are configured in a file a repository can ship (.idea/workspace.xml)
+            if (!EnvNames.isProcessName(name)) {
+                warnings += invalidName(name, scope)
+                continue
+            }
             val secret = secretsOf(reference, scope).firstOrNull { it.key == reference.key }
             if (secret == null) {
                 val hint = runCatching { suggest(reference, scope) }.getOrNull()
@@ -240,6 +252,11 @@ object EnvResolution {
         }
         return Result(environment, sources, warnings)
     }
+
+    /** The warning for a name [EnvNames.isProcessName] refuses: shown escaped and shortened, never with a value. */
+    private fun invalidName(name: String, scope: SecretScope): String =
+        "${if (name.isEmpty()) "\"\"" else EnvNames.display(name)} (${describe(scope)}): not a valid environment variable name " +
+            "(empty, or it has '=' or a control character), left out"
 
     fun describe(scope: SecretScope): String = "${scope.environment}:${scope.path}" + (if (scope.recursive) " (with subfolders)" else "") +
         (scope.version?.let { " ($it)" } ?: "")

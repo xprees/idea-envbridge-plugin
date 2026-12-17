@@ -29,7 +29,11 @@ class VaultAuth(private val connection: SecretConnection, private val api: Vault
 
     private val method: String get() = connection.authMethodId
 
-    fun hasCredentials(): Boolean = loadSession() != null || when (method) {
+    /**
+     * A session, or a stored secret that can sign in without asking; after Sign Out none counts (the secret stays, see
+     * [signOut]) until Sign In.
+     */
+    fun hasCredentials(): Boolean = loadSession() != null || !CredentialVault.isSignedOut(connection.id) && when (method) {
         VaultAuthMethods.TOKEN -> configuredToken() != null
         VaultAuthMethods.APPROLE -> secretOption(VaultAuthMethods.OPTION_SECRET_ID) != null
         VaultAuthMethods.USERPASS, VaultAuthMethods.LDAP -> secretOption(VaultAuthMethods.OPTION_PASSWORD) != null
@@ -77,6 +81,8 @@ class VaultAuth(private val connection: SecretConnection, private val api: Vault
                 if (e.kind != Kind.AUTH_REQUIRED && e.kind != Kind.FORBIDDEN) throw e
             }
         }
+        // Signed out: the stored token, AppRole secret or password must not sign in again behind the user's back
+        if (CredentialVault.isSignedOut(connection.id)) throw notSignedIn()
         val renewed = try {
             when (method) {
                 // The user may have replaced the token (or the Vault CLI's) since: check what is configured now
@@ -113,12 +119,21 @@ class VaultAuth(private val connection: SecretConnection, private val api: Vault
 
             else -> throw unknownMethod()
         }
-        synchronized(lock) { storeSession(session) }
+        synchronized(lock) {
+            storeSession(session)
+            CredentialVault.setSignedOut(connection.id, false)
+        }
         return session.account ?: connection.name
     }
 
+    /**
+     * Forgets (and, unless it is the user's own pasted token, revokes) the session and marks the connection signed out
+     * ([CredentialVault.SLOT_SIGNED_OUT]): nothing signs in again until Sign In. The stored token, AppRole secret or password
+     * stays, so Sign In needs no retyping.
+     */
     fun signOut() {
         val session = synchronized(lock) {
+            CredentialVault.setSignedOut(connection.id, true)
             loadSession().also { CredentialVault.remove(connection.id, CredentialVault.SLOT_SESSION) }
         }
         // A pasted token (or the Vault CLI's) is the user's own: forget it, but don't revoke it

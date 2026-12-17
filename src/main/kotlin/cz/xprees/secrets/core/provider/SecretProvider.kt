@@ -186,6 +186,35 @@ interface SecretProvider {
      */
     fun hasSecretDetails(connection: SecretConnection, entry: SecretEntry?): Boolean = false
 
+    /**
+     * Whether [SecretsClient.createEnvironment] can create environments (the tool window's *New Environment…*). False by default;
+     * [canCreateEnvironments] with a connection and project refines it where it depends on them (Vault: only in a project of an
+     * environment layout; Infisical: not over a read-only OAuth connection).
+     */
+    val canCreateEnvironments: Boolean get() = false
+
+    fun canCreateEnvironments(connection: SecretConnection, projectId: String): Boolean = canCreateEnvironments
+
+    /**
+     * Whether [SecretsClient.renameEnvironment] can change an environment's name and slug (*Edit Environment…*). False by default,
+     * and for providers whose "environment" is only a part of the secrets' names or paths (AWS, Vault): renaming would mean moving
+     * every secret.
+     */
+    val canRenameEnvironments: Boolean get() = false
+
+    fun canRenameEnvironments(connection: SecretConnection, projectId: String): Boolean = canRenameEnvironments
+
+    /** Whether [SecretsClient.deleteEnvironment] can delete an environment (*Delete Environment…*). False by default. */
+    val canDeleteEnvironments: Boolean get() = false
+
+    fun canDeleteEnvironments(connection: SecretConnection, projectId: String): Boolean = canDeleteEnvironments
+
+    /**
+     * Whether an environment has a display name besides its slug that [SecretsClient.renameEnvironment] can change (Infisical).
+     * False where the slug is the only name (a Doppler config): *Edit Environment…* then only offers the slug.
+     */
+    val environmentsHaveNames: Boolean get() = true
+
     companion object {
         val EP_NAME: ExtensionPointName<SecretProvider> = ExtensionPointName.create("cz.xprees.secrets.provider")
 
@@ -441,6 +470,21 @@ interface SecretsClient {
     /** Creates an environment ([name] shown in the UI, [slug] used in references) in the project [projectId]. */
     fun createEnvironment(projectId: String, name: String, slug: String): ProviderEnvironment =
         throw SecretProviderException(SecretProviderException.Kind.CONFIGURATION, "This connection can't create environments")
+
+    /**
+     * Changes [environment] of the project [projectId]: its display [name] (ignored where [SecretProvider.environmentsHaveNames]
+     * is false) and its [slug], the name references use. Returns the environment as it is now. Asked only where
+     * [SecretProvider.canRenameEnvironments] says so; explicit user action only.
+     */
+    fun renameEnvironment(projectId: String, environment: ProviderEnvironment, name: String, slug: String): ProviderEnvironment =
+        throw SecretProviderException(SecretProviderException.Kind.CONFIGURATION, "This connection can't rename environments")
+
+    /**
+     * Deletes [environment] of the project [projectId] with its secrets. Asked only where [SecretProvider.canDeleteEnvironments]
+     * says so; explicit user action only.
+     */
+    fun deleteEnvironment(projectId: String, environment: ProviderEnvironment): Unit =
+        throw SecretProviderException(SecretProviderException.Kind.CONFIGURATION, "This connection can't delete environments")
 }
 
 /**

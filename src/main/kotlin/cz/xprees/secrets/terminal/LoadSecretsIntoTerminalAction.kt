@@ -13,6 +13,8 @@ import com.intellij.terminal.ui.TerminalWidget
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.execution.ParametersListUtil
 import cz.xprees.secrets.SecretsBundle
+import cz.xprees.secrets.core.resolve.EnvNames
+import cz.xprees.secrets.core.resolve.ProjectTrust
 import cz.xprees.secrets.run.SecretsNotifications
 import org.jetbrains.plugins.terminal.TerminalProjectOptionsProvider
 import org.jetbrains.plugins.terminal.TerminalToolWindowManager
@@ -36,6 +38,8 @@ class LoadSecretsIntoTerminalAction : DumbAwareAction(AllIcons.Actions.Download)
 
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
+        // An untrusted project's terminal settings may come from the repository: nothing is fetched (TerminalSecrets checks again)
+        if (!ProjectTrust.isTrusted(project)) return SecretsNotifications.untrusted(project)
         val widget = currentWidget(project) ?: return
         val command = widget.shellCommand ?: runCatching {
             ParametersListUtil.parse(TerminalProjectOptionsProvider.getInstance(project).shellPath)
@@ -64,7 +68,7 @@ class LoadSecretsIntoTerminalAction : DumbAwareAction(AllIcons.Actions.Download)
     }
 
     private fun load(project: Project, widget: TerminalWidget, syntax: ShellSyntax, environment: Map<String, String>, summary: String?) {
-        val skipped = syntax.unsupported(environment)
+        val skipped = skippedWarnings(syntax, environment)
         val file = try {
             writeOwnerOnly(syntax.file(environment), syntax.extension)
         } catch (e: Exception) {
@@ -75,16 +79,21 @@ class LoadSecretsIntoTerminalAction : DumbAwareAction(AllIcons.Actions.Download)
         // The shell deletes the file right away; this is only the fallback when it couldn't run the command
         AppExecutorUtil.getAppScheduledExecutorService().schedule({ runCatching { Files.deleteIfExists(file) } }, 2, TimeUnit.MINUTES)
         widget.sendCommandToExecute(syntax.loadCommand(file))
-        SecretsNotifications.info(
-            project,
-            SecretsBundle.message("terminal.loaded", syntax.displayName),
-            listOfNotNull(summary, skipped.takeIf { it.isNotEmpty() }?.let { SecretsBundle.message("terminal.load.skipped", it.joinToString()) })
-                .joinToString("\n"),
-        )
+        SecretsNotifications.info(project, SecretsBundle.message("terminal.loaded", syntax.displayName), summary.orEmpty())
+        if (skipped.isNotEmpty()) SecretsNotifications.launchWarnings(project, SecretsBundle.message("terminal.tab.name"), skipped)
     }
 
     companion object {
         private val LOG = logger<LoadSecretsIntoTerminalAction>()
+
+        /**
+         * One line per reason a variable of [environment] is left out of [syntax]'s file: names that aren't identifiers (shown
+         * escaped and shortened, see [EnvNames.display]) and values the shell can't hold. Names only, never values.
+         */
+        fun skippedWarnings(syntax: ShellSyntax, environment: Map<String, String>): List<String> = listOfNotNull(
+            syntax.invalidNames(environment).takeIf { it.isNotEmpty() }?.let { SecretsBundle.message("terminal.load.skipped.names", EnvNames.displayAll(it)) },
+            syntax.unsupportedValues(environment).takeIf { it.isNotEmpty() }?.let { SecretsBundle.message("terminal.load.skipped", syntax.displayName, it.joinToString()) },
+        )
 
         /** The terminal tab selected in the Terminal tool window. */
         fun currentWidget(project: Project): TerminalWidget? {
