@@ -40,9 +40,14 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
         val editor = parameters.editor
         if (DotEnvLines.isDotEnv(parameters.originalFile.name)) {
             // `KEY= # inf…` (a binding comment) or `KEY=inf…`: the schemes of the providers that can be read
-            EnvReferences.schemeCompletion(linePrefix(editor, parameters.offset))?.let { (_, typed) ->
+            EnvReferences.schemeCompletion(linePrefix(editor, parameters.offset))?.let { (place, typed) ->
                 val matching = result.withPrefixMatcher(PlainPrefixMatcher(typed, true))
                 schemeElements(parameters.originalFile.project).forEach(matching::addElement)
+                // In a binding comment the file's other words (values, names) aren't what goes there
+                if (place == EnvReferences.SchemePlace.COMMENT) {
+                    result.stopHere()
+                    return
+                }
             }
         }
         EnvReferences.referenceCompletion(linePrefix(editor, parameters.offset), EditorReferences.schemes())?.let { (scheme, context) ->
@@ -224,8 +229,21 @@ class SecretKeyCompletionContributor : CompletionContributor(), DumbAware {
     }
 
     companion object {
-        private val OPEN_KEYS = InsertHandler<LookupElement> { context, _ ->
-            AutoPopupController.getInstance(context.project).scheduleAutoPopup(context.editor)
+        /**
+         * Writes a binding comment as `# scheme://` (a space after a `#` typed right before it), then opens the key completion
+         * when the index has keys of that provider (otherwise there would be nothing but the file's words in it).
+         */
+        private val OPEN_KEYS = InsertHandler<LookupElement> { context, item ->
+            val document = context.document
+            if (context.startOffset > 0 && document.charsSequence[context.startOffset - 1] == '#') {
+                document.insertString(context.startOffset, " ")
+                context.editor.caretModel.moveToOffset(context.tailOffset)
+            }
+            val scheme = item.lookupString.removeSuffix("://")
+            val snapshot = EditorReferences.snapshot(context.file)
+            if (snapshot != null && scheme.equals(snapshot.scheme, ignoreCase = true) && snapshot.boundKeys.isNotEmpty()) {
+                AutoPopupController.getInstance(context.project).scheduleAutoPopup(context.editor)
+            }
         }
 
         fun linePrefix(editor: Editor, offset: Int): String {

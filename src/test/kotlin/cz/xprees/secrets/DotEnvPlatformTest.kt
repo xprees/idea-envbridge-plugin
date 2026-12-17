@@ -113,6 +113,13 @@ class DotEnvPlatformTest : BasePlatformTestCase() {
         // Read-only providers can't be read from, so they aren't offered
         assertThat(schemes).noneMatch { it.startsWith("cloudflare") }
 
+        // Only the schemes in a binding comment, not the file's other words
+        assertThat(schemes).allMatch { it.endsWith("://") }
+
+        myFixture.configureByText(".env", "API_URL=http://localhost #inf<caret>\n")
+        assertThat(myFixture.completeBasic()).isNull()
+        myFixture.checkResult("API_URL=http://localhost # infisical://<caret>\n")
+
         myFixture.configureByText(".env", "API_URL=http://localhost # inf<caret>\n")
         assertThat(myFixture.completeBasic()).isNull()
         myFixture.checkResult("API_URL=http://localhost # infisical://<caret>\n")

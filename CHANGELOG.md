@@ -6,7 +6,7 @@
 
 - **Scheme completion in `.env` files.** Typing the `#` of a binding comment (`KEY= # `) now offers the reference schemes
   (`infisical://`, `doppler://`, `vault://`, `op://`, …), the bound provider first and in bold; accepting one goes straight on
-  to its keys. Ctrl+Space also offers them as the value (`KEY=`). Providers without a connection are greyed out; write-only
+  to its keys (written as `# infisical://`). Ctrl+Space also offers them as the value (`KEY=`). Providers without a connection are greyed out; write-only
   ones (Cloudflare) aren't offered.
 - **Switch environments from the tool window.** Double-click an environment (or *Use This Environment* in its context menu) to
   bind the project to it, so references, run configurations and terminals read it. In the bound project it switches right away;
