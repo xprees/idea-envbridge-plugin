@@ -133,6 +133,12 @@ interface BitwardenBackend {
     fun hasCredentials(): Boolean
 
     /**
+     * Called before a read that the vault kept in memory ([BitwardenVaultMemory]) could answer: a backend that locks the vault
+     * after a while ([BitwardenVaultLock]) forgets that vault once it is locked, so the read fails as locked. By default nothing.
+     */
+    fun checkLock() {}
+
+    /**
      * Something that changes whenever the vault does, asked cheaply (the API's `/accounts/revision-date`), or null when the
      * backend has nothing cheaper than [loadVault].
      */

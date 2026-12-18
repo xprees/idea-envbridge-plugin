@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Lock the Bitwarden vault.** A new *Lock the vault* option for the built-in Bitwarden sign-in methods (email and master
+  password, API key, SSO): `never` (the default, as before), `restart`, or a number of idle minutes. With `restart` or minutes the
+  decrypted vault key is never written to the IDE's password storage, only kept in memory, and wiped when the IDE closes or after
+  that many minutes without use (the decrypted vault in memory goes with it). A locked vault's reads fail with *… is locked; sign
+  in to unlock it*, and Sign In then asks only for the master password, no two-step login. A session stored with the key earlier
+  is rewritten without it; Sign Out wipes the key from memory too
 - **Scheme completion in `.env` files.** Typing the `#` of a binding comment (`KEY= # `) now offers the reference schemes
   (`infisical://`, `doppler://`, `vault://`, `op://`, …), the bound provider first and in bold; accepting one goes straight on
   to its keys (written as `# infisical://`). Ctrl+Space also offers them as the value (`KEY=`). Providers without a connection are greyed out; write-only
@@ -302,6 +308,14 @@
 
 ### Fixed
 
+- **Security: importing a whole environment no longer sets variables that make programs run code.** `NODE_OPTIONS`,
+  `BASH_ENV`, `PROMPT_COMMAND`, `LD_PRELOAD` / `DYLD_*`, `JAVA_TOOL_OPTIONS`, `PYTHONSTARTUP`, `GIT_SSH_COMMAND`,
+  `GIT_CONFIG_*`, `npm_config_*` and similar can make the next launch or terminal run code, so whoever could write to a bound
+  environment could run code on your machine; a scope import (`infisical://*`, the default of new terminal tabs) set them
+  anyway. They are now left out with a warning naming them. Reference one by name (`NODE_OPTIONS=infisical://NODE_OPTIONS`)
+  or list it in *Settings › Tools › EnvBridge › Allow from whole-environment imports* to keep it
+- **Applying a production environment in Settings › This Project asks first**, like switching in the tool window, the status
+  bar and the quick-fix; declined, nothing is applied
 - **Security: Sign Out sticks, and other hardening of sign-in, command-line tools and secret hand-offs.**
   - **Sign Out** of a Vault / OpenBao connection (token, AppRole, userpass, LDAP) or an Infisical machine identity no longer
     signs in again on the next background use with the stored secret (AppRole even minted a new token right after revoking the

@@ -11,6 +11,7 @@ import cz.xprees.secrets.core.provider.SecretProviderException.Kind
 import cz.xprees.secrets.SecretsBundle
 import cz.xprees.secrets.core.reference.SecretReference
 import cz.xprees.secrets.core.settings.ProjectSecretsSettings
+import cz.xprees.secrets.core.settings.SecretsAppSettings
 
 /** Resolves the environment variables of a launch (see [EnvResolution]) against the project's bindings. */
 @Service(Service.Level.PROJECT)
@@ -80,6 +81,7 @@ class LaunchSecretResolver(private val project: Project) {
             .forEach { (connection, scopes) -> service.prefetch(connection, scopes.distinct(), fresh) }
         val result = EnvResolution.resolve(
             plan,
+            allowSteering = SteeringVariables.parseAllowed(SecretsAppSettings.getInstance().state.allowSteeringVariables),
             defaults = { defaultsOf(it) },
             variableDefaults = if (variableEnvironments.isEmpty()) null else { name, reference -> defaultsOf(reference, name) },
             fetch = { reference, scope -> service.secrets(bindingOf(reference).connection, scope, fresh) },

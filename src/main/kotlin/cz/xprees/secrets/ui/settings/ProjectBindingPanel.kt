@@ -24,6 +24,7 @@ import cz.xprees.secrets.core.provider.SecretProvider
 import cz.xprees.secrets.core.provider.SecretProviderException
 import cz.xprees.secrets.core.resolve.SecretBindingService
 import cz.xprees.secrets.core.resolve.SecretsService
+import cz.xprees.secrets.core.resolve.ProdGuard
 import cz.xprees.secrets.core.settings.ProjectSecretsSettings
 import cz.xprees.secrets.core.settings.SecretsAppSettings
 import javax.swing.JComponent
@@ -208,6 +209,7 @@ internal class ProjectBindingPanel(private val project: Project) {
                 problems.joinToString("\n"), SecretsBundle.message("settings.binding.files.invalid"),
             )
         }
+        confirmProductionBinding()
         settings.update {
             connectionId = selectedConnection()?.id
             projectId = selectedProjectId()
@@ -215,6 +217,33 @@ internal class ProjectBindingPanel(private val project: Project) {
             path = selectedPath()
             productionEnvironments = selectedProduction().ifEmpty { null }
             envFileSuffixes = selectedFileSuffixes().ifEmpty { null }
+        }
+    }
+
+    /**
+     * Binding the project to a production environment here asks first, as switching does in the tool window, the status bar and
+     * the quick-fix ([cz.xprees.secrets.ui.EnvironmentSwitch.confirmProduction]): launches and terminals would read production from then on. Asked
+     * when the connection, project or environment changes and the environment (as chosen, or what *Automatic* resolves to) is
+     * production by the IDE's pattern or by the production environments entered here. Nothing is applied when declined.
+     *
+     * @throws com.intellij.openapi.options.ConfigurationException when the user declines
+     */
+    private fun confirmProductionBinding() {
+        val state = settings.state
+        val changed = selectedConnection()?.id != state.connectionId || selectedProjectId() != state.projectId ||
+            selectedEnvironment() != state.environment
+        if (!changed || !app.state.prodGuardEnabled) return
+        val environment = effectiveScope()?.environment ?: return
+        val production = environment in ProjectSecretsSettings.parseEnvironments(productionField.text) || ProdGuard.matches(environment)
+        if (!production) return
+        val confirmed = Messages.showOkCancelDialog(
+            project, SecretsBundle.message("switch.prod.message", environment), SecretsBundle.message("prod.guard.title"),
+            SecretsBundle.message("switch.use"), Messages.getCancelButton(), Messages.getWarningIcon(),
+        ) == Messages.OK
+        if (!confirmed) {
+            throw com.intellij.openapi.options.ConfigurationException(
+                SecretsBundle.message("settings.binding.prod.declined", environment), SecretsBundle.message("prod.guard.title"),
+            )
         }
     }
 

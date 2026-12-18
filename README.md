@@ -263,7 +263,7 @@ functions that read it (`infisical("OLD")` → `infisical("NEW")`).
 | Inspection *Secret missing in the bound environment* | An `infisical://KEY` whose key doesn't exist, or a variable other environments define but the bound one doesn't. Quick fix: switch environment |
 | Status bar | `Infisical: dev`, click to switch. Production-like environments show a warning icon |
 | *Run › Run with Secrets Environment…* | Runs the selected configuration once against another environment |
-| Prod guard | Asks before a launch or terminal uses secrets from production environments, and before secrets there are created or changed. Production is whatever matches the name pattern `prod*, production*, prd*, live*` (*General*; `prd` is Doppler's production config) plus the project's own picks (*This Project › Production environments*, e.g. `main, eu-live`); the project's list adds to the pattern, never replaces it. *Ask before secrets from production environments are used or changed* turns the prompt off; production stays marked |
+| Prod guard | Asks before a launch or terminal uses secrets from production environments, and before secrets there are created or changed. Production is whatever matches the name pattern `prod*, production*, prd*, live*` (*General*; `prd` is Doppler's production config) plus the project's own picks (*This Project › Production environments*, e.g. `main, eu-live`); the project's list adds to the pattern, never replaces it. Binding the project to a production environment asks too, wherever it happens (tool window, status bar, quick-fix, *Apply* in *This Project*). *Ask before secrets from production environments are used or changed* turns the prompt off; production stays marked |
 | Console masking | Best effort: values handed to a running process are replaced by `••••••` in its Run / Debug console from its first line of output (values of at least 4 characters). Each line of a multi-line value (a PEM key) and the JSON-escaped and URL-encoded forms of a value are masked too. Not caught: a value split across output chunks, other encodings (base64, hex, …) and console output saved to a file. Don't rely on it to keep a program from printing its secrets |
 | Local overrides | Your own value for a secret, for this project on this computer, kept in the IDE's password storage |
 | `appsettings*.json` | Settings an Infisical secret overrides at run time get a key icon and tooltip; the inspection *Plaintext secret in appsettings* reports values Infisical provides (quick fix: clear the value) |
@@ -483,7 +483,23 @@ and **Bitwarden (EU)** `https://vault.bitwarden.eu`; for a self-hosted Bitwarden
 it (PBKDF2 or Argon2id, as the account is set up) and the password is wiped from memory. After the vault is unlocked, the
 decrypted vault key (64 bytes) is kept in the IDE's password storage together with the access and refresh tokens, as this
 connection's session: like Bitwarden's own "stay unlocked" option, restarting the IDE doesn't ask again. **Sign Out** removes it
-all. When the session expires and can't be renewed, sign in again. With the **Bitwarden CLI**, the master password is handed
+all. When the session expires and can't be renewed, sign in again.
+
+**Lock the vault** (built-in methods only) keeps the vault key out of the password storage, for when someone who can read your
+keychain (or the IDE's KeePass file) shouldn't get the whole vault:
+
+| Value | The vault key |
+|---|---|
+| `never` (default; also empty) | Stored with the session, as described above |
+| `restart` | Kept in memory only: the vault locks when the IDE closes |
+| minutes, e.g. `15` (1–1440) | Kept in memory only, and wiped once the vault wasn't used for that long (every read, launch or write counts as use); the decrypted vault in memory is forgotten with it |
+
+The tokens, account ID and email are still stored, so a locked vault needs only the master password: reads fail with *The
+Bitwarden vault (…) is locked; sign in to unlock it*, and **Sign In** then asks for the master password alone (no two-step
+login code, no new sign-in), derives the master key with the account's KDF and decrypts the account's vault key from the
+server again. If the stored tokens no longer work, it signs in fully. Changing the option keeps the session and applies at its
+next use: a session stored with the key is rewritten without it (and with `never` again, with it). Sign Out also wipes the key
+from memory. With the **Bitwarden CLI**, the master password is handed
 to `bw login` / `bw unlock` only in an environment variable of that one process (`--passwordenv`), and the session key `bw`
 returns (`BW_SESSION`) is what is kept in the password storage; Sign Out also logs `bw` out and deletes its data directory.
 
@@ -779,6 +795,12 @@ The API address is `https://api.cloudflare.com/client/v4`. Planned next: signing
   project's `node_modules/.bin`) or at a configured absolute path, and run in a directory of EnvBridge's own, never the project.
 - ***New Terminal Tab with Secrets***: the values go only to the next terminal tab of the same project, within 30 seconds; if
   the tab can't be opened they are dropped.
+- **Variables that run code**: a scope import (`infisical://*`, the default of new terminal tabs) passes every name a secret
+  manager holds, so whoever can write to the environment would choose them. Names that make programs run code or load
+  libraries (`NODE_OPTIONS`, `BASH_ENV`, `PROMPT_COMMAND`, `PS1`, `PATH`, `LD_*`, `DYLD_*`, `BASH_FUNC_*`, `JAVA_TOOL_OPTIONS`,
+  `PYTHONSTARTUP`, `PYTHONPATH`, `PERL5OPT`, `RUBYOPT`, `DOTNET_STARTUP_HOOKS`, `GIT_SSH_COMMAND`, `GIT_CONFIG*`, `EDITOR`,
+  `npm_config_*` and more) are left out of scope imports with a warning. A reference by name (`NODE_OPTIONS=infisical://…`) is
+  your own choice and passes; *Settings › Tools › EnvBridge › Allow from whole-environment imports* lets listed names through.
 - **Instances**: `https://` is required (plain `http://` only for `localhost`). Requests don't follow redirects, so a token can't
   be redirected to another host. A `domain` in a project file only *selects* among the connections you created; it never makes the
   plugin send credentials to a new server.
@@ -793,7 +815,8 @@ The API address is `https://api.cloudflare.com/client/v4`. Planned next: signing
   its error text is shown shortened.
 - **Bitwarden**: the master password is never stored; it is asked for in a password dialog, used to derive the keys and wiped.
   The decrypted vault key and the tokens are kept in the IDE's password storage only (Sign Out removes them), never in settings,
-  logs, URLs or messages; the decrypted vault is kept in memory only. Every encrypted value's HMAC is checked, in constant time,
+  logs, URLs or messages; with *Lock the vault* set to `restart` or minutes, the vault key is kept in memory only and wiped when
+  the vault locks; the decrypted vault is kept in memory only. Every encrypted value's HMAC is checked, in constant time,
   before it is decrypted; values encrypted without one (AES-CBC type 0) or in an unknown way are refused. The SSO callback is bound
   to the loopback interface, single use, with PKCE (S256) and a `state` check. With the Bitwarden CLI, neither the master
   password, the API key nor `BW_SESSION` is ever on `bw`'s command line: they reach it only in its environment (the password

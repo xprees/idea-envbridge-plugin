@@ -70,4 +70,39 @@ class SettingsWithoutProjectTest : BasePlatformTestCase() {
             settings.update { envFileSuffixes = null }
         }
     }
+
+    fun `test applying a production binding asks first and applies nothing when declined`() {
+        val settings = cz.xprees.secrets.core.settings.ProjectSecretsSettings.getInstance(project)
+        val asked = mutableListOf<String>()
+        fun panelShowing(environment: String): cz.xprees.secrets.ui.settings.ProjectBindingPanel {
+            settings.update { projectId = "p1"; this.environment = environment }
+            val panel = cz.xprees.secrets.ui.settings.ProjectBindingPanel(project)
+            com.intellij.ui.dsl.builder.panel { panel.build(this) }
+            panel.reset()
+            // Stored is dev: the panel's choice is a change to apply
+            settings.update { this.environment = "dev" }
+            return panel
+        }
+        try {
+            com.intellij.openapi.ui.TestDialogManager.setTestDialog { message -> asked += message; com.intellij.openapi.ui.Messages.CANCEL }
+            val declined = runCatching { panelShowing("production").apply() }.exceptionOrNull()
+            assertTrue(declined is com.intellij.openapi.options.ConfigurationException)
+            assertEquals(1, asked.size)
+            assertTrue(asked.single().contains("production"))
+            assertEquals("dev", settings.state.environment)
+
+            com.intellij.openapi.ui.TestDialogManager.setTestDialog { message -> asked += message; com.intellij.openapi.ui.Messages.OK }
+            panelShowing("production").apply()
+            assertEquals("production", settings.state.environment)
+
+            // Not production: nothing is asked
+            asked.clear()
+            panelShowing("staging").apply()
+            assertEquals("staging", settings.state.environment)
+            assertTrue(asked.isEmpty())
+        } finally {
+            com.intellij.openapi.ui.TestDialogManager.setTestDialog(com.intellij.openapi.ui.TestDialog.DEFAULT)
+            settings.update { projectId = null; environment = null }
+        }
+    }
 }

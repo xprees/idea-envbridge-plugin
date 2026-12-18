@@ -12,7 +12,10 @@ import cz.xprees.secrets.core.reference.SecretReference
  * - `KEY=infisical://…` references are replaced by the secret's value;
  * - scope imports (a value whose last segment is `*`, or `**` with subfolders) add every secret of their scope and are not passed on themselves;
  * - a name from a secret manager (or a reference's variable) that no process environment can hold ([EnvNames.isProcessName]:
- *   empty, `=`, NUL, control characters) is left out with a warning. Sinks that write names into text check more strictly.
+ *   empty, `=`, NUL, control characters) is left out with a warning. Sinks that write names into text check more strictly;
+ * - a scope import's variable that makes a process or shell run code ([SteeringVariables]: `NODE_OPTIONS`, `BASH_ENV`,
+ *   `LD_PRELOAD`, …) is left out with a warning, unless allowed: whoever writes to the environment shouldn't choose code that runs
+ *   on the developer's machine. Named explicitly (`NODE_OPTIONS=infisical://…`) it is passed on.
  *
  * Pure logic: fetching is a parameter, so this is shared by every provider and unit tested without a network.
  */
@@ -174,6 +177,7 @@ object EnvResolution {
      * @param suggest for a key missing from its scope: a hint for the message (where the key is, or what was probably meant)
      * @param variableDefaults the binding per variable and reference, when it depends on the variable (the environment of the
      *   `.env.<environment>` file it came from); [defaults] otherwise
+     * @param allowSteering names (upper case) of [SteeringVariables] a scope import may still set (the user's setting)
      * @throws SecretProviderException with every problem listed when anything cannot be resolved (fail closed)
      */
     fun resolve(
@@ -181,6 +185,7 @@ object EnvResolution {
         defaults: (SecretReference) -> SecretReference.Defaults,
         suggest: (SecretReference, SecretScope) -> String? = { _, _ -> null },
         variableDefaults: ((String, SecretReference) -> SecretReference.Defaults)? = null,
+        allowSteering: Set<String> = emptySet(),
         fetch: (SecretReference, SecretScope) -> List<SecretEntry>,
     ): Result {
         val problems = plan.errors.map { (name, message) -> "$name: $message" }.toMutableList()
@@ -214,6 +219,10 @@ object EnvResolution {
                 }
                 if (secret.valueHidden) {
                     warnings += "${EnvNames.display(secret.key)} (${describe(scope)}): no permission to read its value, left out"
+                    continue
+                }
+                if (SteeringVariables.isSteering(secret.key) && secret.key.uppercase() !in allowSteering) {
+                    warnings += "${EnvNames.display(secret.key)} (${describe(scope)}): $STEERING_LEFT_OUT"
                     continue
                 }
                 environment[secret.key] = secret.value.reveal()
@@ -252,6 +261,10 @@ object EnvResolution {
         }
         return Result(environment, sources, warnings)
     }
+
+    /** The warning for a [SteeringVariables] name a scope import brings. Keep in sync with the README. */
+    const val STEERING_LEFT_OUT = "makes programs run code, so a whole-environment import doesn't set it; left out " +
+        "(reference it by name, or allow it in Settings › Tools › EnvBridge)"
 
     /** The warning for a name [EnvNames.isProcessName] refuses: shown escaped and shortened, never with a value. */
     private fun invalidName(name: String, scope: SecretScope): String =

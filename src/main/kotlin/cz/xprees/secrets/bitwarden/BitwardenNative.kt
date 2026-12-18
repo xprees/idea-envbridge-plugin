@@ -32,9 +32,21 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * ### Session
  * After signing in, the master key is derived from the master password, decrypts the account's user key and is wiped, with the
- * password. The decrypted user key (64 bytes) is stored, with the access and refresh tokens, as the connection's session in
- * the IDE's password storage ([CredentialVault.SLOT_SESSION]), like Bitwarden's own "stay unlocked" setting, so restarting the
- * IDE doesn't ask again; signing out removes it. Nothing of it goes to settings, logs or exception messages.
+ * password. The access and refresh tokens, the user ID and the email are stored as the connection's session in the IDE's
+ * password storage ([CredentialVault.SLOT_SESSION]). Where the decrypted user key (64 bytes) is kept depends on the connection's
+ * *Lock the vault* option ([BitwardenAuthMethods.OPTION_LOCK], [BitwardenVaultLock]):
+ * - `never` (the default): in the session too ([EXTRA_USER_KEY]), like Bitwarden's own "stay unlocked" setting, so restarting
+ *   the IDE doesn't ask again.
+ * - `restart` or a number of idle minutes: in memory only ([BitwardenVaultLock.keep]), never in the password storage, and
+ *   wiped when the IDE closes or, with minutes, once the vault was not used for that long (the decrypted vault in memory is
+ *   forgotten with it). A session stored with the key (by an earlier version, or before the option was set) is rewritten
+ *   without it the next time it is read; the key it held stays in memory until the lock applies.
+ *
+ * Locked (the tokens stored, no key in memory), reads fail with [Kind.AUTH_REQUIRED] ("… is locked; sign in to unlock it") and
+ * [signIn] only unlocks: it asks for the master password, derives the master key with the account's KDF (prelogin), decrypts
+ * the account's wrapped user key from the sync profile and keeps it in memory; no two-step login and no new token. When the
+ * stored tokens no longer work, it signs in fully. Signing out removes the session and wipes the key in memory. Nothing of it
+ * goes to settings, logs or exception messages.
  *
  * ### Sign-in methods
  * - **Email and master password**: the password grant (`client_id=cli`), with two-step login by authenticator app or email code
@@ -48,12 +60,19 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
     private val urls = BitwardenUrls.of(connection.baseUrl)
     private val api = BitwardenApi(urls, BitwardenApi.deviceId(connection.id))
     private val method = connection.authMethodId
+    private val lockPolicy = BitwardenVaultLock.policy(connection)
 
     override val webVaultUrl: String get() = urls.webVault
 
-    /** The session read from the password storage, with the decrypted user key. [toString] hides both. */
-    private class Session(val tokens: TokenSet, val userKey: SymmetricKey, val userId: String, val email: String) {
-        override fun toString() = "Session(${tokens})"
+    /**
+     * The session read from the password storage, with the decrypted user key, or none ([userKey] null) while the vault is
+     * locked ([BitwardenVaultLock]); [tokens] never hold the key ([store] adds it when it is stored). [toString] hides both.
+     */
+    private inner class Session(val tokens: TokenSet, val userKey: SymmetricKey?, val userId: String, val email: String) {
+        /** The user key; fails as locked when there is none. */
+        val key: SymmetricKey get() = userKey ?: throw locked()
+
+        override fun toString() = "Session(${tokens}, unlocked=${userKey != null})"
     }
 
     private var cached: Session? = null
@@ -61,6 +80,8 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
     // ---- Sign-in -------------------------------------------------------------------------------------------------------
 
     override fun signIn(interaction: SignInInteraction): String {
+        // A locked vault whose tokens still work only needs the master password
+        unlockStored(interaction)?.let { return it }
         val session = when (method) {
             BitwardenAuthMethods.PASSWORD -> passwordLogin(interaction)
             BitwardenAuthMethods.API_KEY -> apiKeyLogin(interaction)
@@ -116,7 +137,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
                 } catch (e: SecretProviderException) {
                     throw SecretProviderException(Kind.AUTH_REQUIRED, "The master password is wrong; nothing was changed", e)
                 }
-                val same = sameKey(unlocked, current.userKey)
+                val same = sameKey(unlocked, current.key)
                 unlocked.wipe()
                 if (!same) throw SecretProviderException(Kind.AUTH_REQUIRED, "The account's key changed since this connection signed in; sign in again first. Nothing was changed")
                 val oldHash = BitwardenCrypto.masterPasswordHash(oldKey, password)
@@ -124,7 +145,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
                 newKey = BitwardenCrypto.masterKey(password, email, target)
                 val newHash = BitwardenCrypto.masterPasswordHash(newKey, password)
                 val stretched = BitwardenCrypto.stretch(newKey)
-                val userKeyBytes = current.userKey.bytes()
+                val userKeyBytes = current.key.bytes()
                 val wrapped = try {
                     BitwardenCrypto.encrypt(userKeyBytes, stretched)
                 } finally {
@@ -133,7 +154,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
                 }
                 // Never lose the user key: the new wrapped key must give back exactly the same key before it is sent
                 val check = BitwardenCrypto.decryptUserKey(wrapped, newKey)
-                val verified = sameKey(check, current.userKey)
+                val verified = sameKey(check, current.key)
                 check.wipe()
                 if (!verified) throw SecretProviderException(Kind.SERVER, "The re-encrypted vault key didn't verify; nothing was changed")
                 val salt = email.trim().lowercase()
@@ -199,6 +220,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
         // Bitwarden has no endpoint that revokes a CLI's refresh token; forgetting the session (and the user key) locks it here
         CredentialVault.remove(connection.id, CredentialVault.SLOT_SESSION)
         cached = null
+        BitwardenVaultLock.lock(connection.id)
         forgetMemory(connection.id)
         BitwardenKdfUpgrade.forget(connection.id)
     }
@@ -320,7 +342,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
 
     /**
      * Unlocks after an API key or SSO sign-in: asks for the master password, derives the master key with the account's KDF (from
-     * the token response, else prelogin) and decrypts the user key. A wrong password is asked for again, three times at most.
+     * the token response, else prelogin) and decrypts the user key ([unlockKey]).
      */
     private fun unlock(response: JsonObject, interaction: SignInInteraction): Session {
         val access = response.str("access_token") ?: throw SecretProviderException(Kind.SERVER, "Bitwarden sent no access token")
@@ -330,6 +352,15 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
         val unlockData = response.objOrNull("UserDecryptionOptions")?.objOrNull("MasterPasswordUnlock")
         val salt = unlockData?.str("Salt")?.takeIf { it.isNotBlank() } ?: email
         val kdf = (kdfOf(unlockData?.objOrNull("Kdf")) ?: kdfOf(response) ?: api.prelogin(email)).validate()
+        return session(response, unlockKey(protected, salt, email, kdf, interaction), email)
+    }
+
+    /**
+     * The user key [protected] by the master key: asks for the master password, derives the master key from it, [salt] and [kdf]
+     * and decrypts (the MAC check verifies the password). A wrong password is asked for again, three times at most. The password
+     * and the master key are wiped.
+     */
+    private fun unlockKey(protected: String, salt: String, email: String, kdf: BitwardenCrypto.Kdf, interaction: SignInInteraction): SymmetricKey {
         repeat(MAX_PASSWORD_ATTEMPTS) { attempt ->
             val password = askMasterPassword(interaction, email, retry = attempt > 0)
             val masterKey = try {
@@ -339,7 +370,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
                 password.fill('\u0000')
             }
             try {
-                return session(response, BitwardenCrypto.decryptUserKey(protected, masterKey), email)
+                return BitwardenCrypto.decryptUserKey(protected, masterKey)
             } catch (e: SecretProviderException) {
                 if (e.kind != Kind.AUTH_REQUIRED || attempt == MAX_PASSWORD_ATTEMPTS - 1) throw e
             } finally {
@@ -347,6 +378,36 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
             }
         }
         throw SecretProviderException(Kind.AUTH_REQUIRED, "The master password is wrong")
+    }
+
+    /**
+     * Unlocks a locked vault ([BitwardenVaultLock]) with the stored session: the account's wrapped user key from the sync
+     * profile, the KDF from prelogin, and the master password ([unlockKey]); then keeps the key ([store]). No two-step login and
+     * no new sign-in. Returns the account, or null when there is nothing to unlock (no session, or it is unlocked) or the stored
+     * tokens no longer work, so the caller signs in fully.
+     */
+    private fun unlockStored(interaction: SignInInteraction): String? {
+        fun <T> unlessSignedOut(call: () -> T): T? = try {
+            call()
+        } catch (e: SecretProviderException) {
+            if (e.kind == Kind.AUTH_REQUIRED) null else throw e
+        }
+        val stored = unlessSignedOut { session(needKey = false) } ?: return null
+        if (stored.userKey != null) return null
+        interaction.status("Reading the account's key…")
+        val sync = unlessSignedOut { authorized(needKey = false) { api.get("/sync?excludeDomains=true", it, "Reading the account's key").obj("Sync") } } ?: return null
+        val profile = sync.objOrNull("profile") ?: throw SecretProviderException(Kind.SERVER, "Bitwarden's sync has no profile")
+        // Tokens of another account than the stored session's: sign in fully
+        if (profile.str("id")?.let { !it.equals(stored.userId, ignoreCase = true) } == true) return null
+        val protected = protectedUserKey(JsonObject().apply { profile.str("key")?.let { addProperty("Key", it) } })
+        interaction.status("Reading the account's key derivation settings…")
+        val kdf = api.prelogin(stored.email).validate()
+        val key = unlockKey(protected, stored.email, stored.email, kdf, interaction)
+        // The tokens as they are now (reading the profile may have renewed them)
+        val latest = cached ?: stored
+        store(Session(latest.tokens, key, latest.userId, latest.email))
+        forgetMemory(connection.id)
+        return latest.email
     }
 
     private fun askMasterPassword(interaction: SignInInteraction, email: String, retry: Boolean): CharArray {
@@ -386,7 +447,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
             refreshToken = response.str("refresh_token"),
             expiresAt = response.int("expires_in")?.let { System.currentTimeMillis() / 1000 + it } ?: Jwt.expiresAt(access),
             account = email,
-            extra = mapOf(EXTRA_USER_KEY to BitwardenCrypto.b64(userKey.bytes()), EXTRA_USER_ID to userId, EXTRA_EMAIL to email),
+            extra = mapOf(EXTRA_USER_ID to userId, EXTRA_EMAIL to email),
         )
         return Session(tokens, userKey, userId, email)
     }
@@ -478,21 +539,87 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
 
     // ---- Session -------------------------------------------------------------------------------------------------------
 
+    /**
+     * Stores [session] in the password storage: with the user key when the vault is never locked, else without it, the key then
+     * kept in memory only ([BitwardenVaultLock.keep]).
+     */
     private fun store(session: Session) {
-        CredentialVault.set(connection.id, CredentialVault.SLOT_SESSION, session.tokens.toJson())
+        val key = session.userKey
+        val extra = session.tokens.extra - EXTRA_USER_KEY
+        val stored = if (!lockPolicy.inMemory && key != null) {
+            val bytes = key.bytes()
+            try {
+                extra + (EXTRA_USER_KEY to BitwardenCrypto.b64(bytes))
+            } finally {
+                bytes.fill(0)
+            }
+        } else {
+            extra
+        }
+        CredentialVault.set(connection.id, CredentialVault.SLOT_SESSION, session.tokens.copy(extra = stored).toJson())
+        if (lockPolicy.inMemory && key != null) BitwardenVaultLock.keep(connection.id, session.userId, key, lockPolicy)
         cached = session
     }
 
+    /**
+     * The stored session, with the user key from the password storage (lock `never`) or from memory (otherwise; null while
+     * locked). The storage follows the option at once: a stored key is moved to memory and the session rewritten without it
+     * when the vault locks; a key in memory is stored again when the option went back to `never`.
+     */
     private fun load(): Session? {
         val tokens = CredentialVault.get(connection.id, CredentialVault.SLOT_SESSION)?.let(TokenSet::fromJson) ?: return null
-        val key = tokens.extra[EXTRA_USER_KEY]?.let { runCatching { SymmetricKey.of(BitwardenCrypto.unb64(it)) }.getOrNull() } ?: return null
         val userId = tokens.extra[EXTRA_USER_ID] ?: return null
-        return Session(tokens, key, userId, tokens.extra[EXTRA_EMAIL] ?: tokens.account.orEmpty())
+        val email = tokens.extra[EXTRA_EMAIL] ?: tokens.account.orEmpty()
+        val storedKey = tokens.extra[EXTRA_USER_KEY]?.let { b64 ->
+            runCatching {
+                val bytes = BitwardenCrypto.unb64(b64)
+                try {
+                    SymmetricKey.of(bytes)
+                } finally {
+                    bytes.fill(0)
+                }
+            }.getOrNull()
+        }
+        val memoryKey = BitwardenVaultLock.key(connection.id, userId, lockPolicy)
+        val plain = tokens.copy(extra = tokens.extra - EXTRA_USER_KEY)
+        if (!lockPolicy.inMemory) {
+            val session = Session(plain, storedKey ?: memoryKey, userId, email)
+            if (memoryKey != null) {
+                if (storedKey == null) store(session)
+                BitwardenVaultLock.release(connection.id)
+            }
+            return session
+        }
+        var key = memoryKey
+        if (EXTRA_USER_KEY in tokens.extra) {
+            // Stored before the lock was set (or by an earlier version): the key leaves the password storage now
+            if (key == null && storedKey != null) {
+                BitwardenVaultLock.keep(connection.id, userId, storedKey, lockPolicy)
+                key = storedKey
+            } else {
+                storedKey?.wipe()
+            }
+            CredentialVault.set(connection.id, CredentialVault.SLOT_SESSION, plain.toJson())
+        }
+        return Session(plain, key, userId, email)
     }
 
-    /** The session with a valid access token, renewed when it expired (one renewal at a time per connection). */
-    private fun session(forceRenew: Boolean = false): Session {
-        val current = cached ?: load() ?: throw notSignedIn()
+    /** [session] with the key in memory as it is now: checked (its idle deadline) and marked as used on every use. */
+    private fun current(session: Session): Session =
+        if (!lockPolicy.inMemory) session else Session(session.tokens, BitwardenVaultLock.key(connection.id, session.userId, lockPolicy), session.userId, session.email)
+
+    /**
+     * The session with a valid access token, renewed when it expired (one renewal at a time per connection). Fails as locked
+     * when there is no user key, unless not [needKey] (unlocking needs only the tokens).
+     */
+    private fun session(forceRenew: Boolean = false, needKey: Boolean = true): Session {
+        val session = tokenSession(forceRenew)
+        if (needKey && session.userKey == null) throw locked()
+        return session
+    }
+
+    private fun tokenSession(forceRenew: Boolean): Session {
+        val current = cached?.let(::current) ?: load() ?: throw notSignedIn()
         if (!forceRenew && !current.tokens.isExpired()) return current.also { cached = it }
         synchronized(locks.computeIfAbsent(connection.id) { Any() }) {
             // Another thread may have renewed it meanwhile
@@ -532,14 +659,26 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
 
     private fun notSignedIn() = SecretProviderException(Kind.AUTH_REQUIRED, "Not signed in to Bitwarden (${connection.name}); sign in to unlock the vault")
 
-    /** An API call with the session's token; a 401 renews the token once and retries. */
-    private fun <T> authorized(call: (token: String) -> T): T {
-        val session = session()
+    private fun locked() = SecretProviderException(Kind.AUTH_REQUIRED, "The Bitwarden vault (${connection.name}) is locked; sign in to unlock it")
+
+    /** An API call with the session's token; a 401 renews the token once and retries. Needs the vault unlocked unless not [needKey]. */
+    private fun <T> authorized(needKey: Boolean = true, call: (token: String) -> T): T {
+        val session = session(needKey = needKey)
         return try {
             call(session.tokens.accessToken)
         } catch (e: SecretProviderException) {
             if (e.kind != Kind.AUTH_REQUIRED) throw e
-            call(session(forceRenew = true).tokens.accessToken)
+            call(session(forceRenew = true, needKey = needKey).tokens.accessToken)
+        }
+    }
+
+    override fun checkLock() {
+        if (lockPolicy.inMemory) {
+            // Locked (or past its idle deadline, which locks it now): nothing decrypted may answer from memory
+            if (BitwardenVaultLock.key(connection.id, null, lockPolicy) == null) forgetMemory(connection.id)
+        } else if (BitwardenVaultLock.isUnlocked(connection.id)) {
+            // The option went back to never: the key in memory is stored with the session again (no network)
+            load()
         }
     }
 
@@ -563,7 +702,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
                 val wrapped = profile.str("privateKey")
                     ?: profile.objOrNull("accountKeys")?.objOrNull("publicKeyEncryptionKeyPair")?.str("wrappedPrivateKey")
                     ?: throw SecretProviderException(Kind.SERVER, "the account has no private key")
-                BitwardenCrypto.decrypt(wrapped, session.userKey)
+                BitwardenCrypto.decrypt(wrapped, session.key)
             } catch (e: SecretProviderException) {
                 problems += "Organization items can't be read: ${e.message}"
                 null
@@ -582,12 +721,12 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
             }
             privateKey?.fill(0)
         }
-        keys[connection.id] = Keys(session.userKey, orgKeys, session.userId)
+        keys[connection.id] = Keys(session.key, orgKeys, session.userId)
 
         val folders = sync.array("folders").mapNotNull { f ->
             val id = f.str("id") ?: return@mapNotNull null
             try {
-                BwFolder(id, BitwardenCrypto.decryptString(f.str("name").orEmpty(), session.userKey))
+                BwFolder(id, BitwardenCrypto.decryptString(f.str("name").orEmpty(), session.key))
             } catch (e: SecretProviderException) {
                 problems += "A folder ($id) can't be read: ${e.message}"
                 null
@@ -606,7 +745,7 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
         }
         val ciphers = sync.array("ciphers").mapNotNull { c ->
             if (c.ci("deletedDate")?.isJsonNull == false) return@mapNotNull null
-            val cipher = decryptCipher(c, Keys(session.userKey, orgKeys, session.userId))
+            val cipher = decryptCipher(c, Keys(session.key, orgKeys, session.userId))
             cipher.problem?.let { problems += "Item ${cipher.id} can't be read: $it" }
             cipher
         }
@@ -618,9 +757,13 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
         override fun toString() = "Keys(orgs=${orgs.size})"
     }
 
-    private fun keys(): Keys = keys[connection.id] ?: run {
+    private fun keys(): Keys {
+        // Keys kept after a sync are used only while the vault is unlocked (this also marks it as used)
+        if (lockPolicy.inMemory) session()
+        return keys[connection.id] ?: run {
         loadVault()
-        keys[connection.id] ?: throw SecretProviderException(Kind.SERVER, "The vault's keys could not be read")
+            keys[connection.id] ?: throw SecretProviderException(Kind.SERVER, "The vault's keys could not be read")
+        }
     }
 
     /** The key that encrypts [c]'s values: its own item key, decrypted with its organization's or the user's key. */
@@ -881,11 +1024,19 @@ class BitwardenNative(private val connection: SecretConnection) : BitwardenBacke
         private val locks = ConcurrentHashMap<String, Any>()
         private val keys = ConcurrentHashMap<String, Keys>()
 
-        /** Forgets the vault and, unless [keepKeys], the decrypted keys kept in memory for [connectionId] (every connection when null). */
+        /**
+         * Forgets the vault and, unless [keepKeys], the decrypted keys kept in memory for [connectionId]. With null, every
+         * connection's, and the user keys of locking vaults too ([BitwardenVaultLock.lockAll]), as a restart would.
+         */
         fun forgetMemory(connectionId: String?, keepKeys: Boolean = false) {
             BitwardenVaultMemory.forget(connectionId)
             if (keepKeys) return
-            if (connectionId == null) keys.clear() else keys.remove(connectionId)
+            if (connectionId == null) {
+                keys.clear()
+                BitwardenVaultLock.lockAll()
+            } else {
+                keys.remove(connectionId)
+            }
         }
 
         private fun enc(value: String) = URLEncoder.encode(value, StandardCharsets.UTF_8)
