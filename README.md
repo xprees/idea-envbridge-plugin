@@ -263,7 +263,7 @@ functions that read it (`infisical("OLD")` → `infisical("NEW")`).
 | Inspection *Secret missing in the bound environment* | An `infisical://KEY` whose key doesn't exist, or a variable other environments define but the bound one doesn't. Quick fix: switch environment |
 | Status bar | `Infisical: dev`, click to switch. Production-like environments show a warning icon |
 | *Run › Run with Secrets Environment…* | Runs the selected configuration once against another environment |
-| Prod guard | Asks before a launch or terminal uses secrets from production environments, and before secrets there are created or changed. Production is whatever matches the name pattern `prod*, production*, prd*, live*` (*General*; `prd` is Doppler's production config) plus the project's own picks (*This Project › Production environments*, e.g. `main, eu-live`); the project's list adds to the pattern, never replaces it. *Ask before secrets from production environments are used or changed* turns the prompt off; production stays marked |
+| Prod guard | Asks before a launch or terminal uses secrets from production environments, and before secrets there are created or changed. Production is whatever matches the name pattern `prod*, production*, prd*, live*` (*General*; `prd` is Doppler's production config) plus the project's own picks (*This Project › Production environments*, e.g. `main, eu-live`); the project's list adds to the pattern, never replaces it. Binding the project to a production environment asks too, wherever it happens (tool window, status bar, quick-fix, *Apply* in *This Project*). *Ask before secrets from production environments are used or changed* turns the prompt off; production stays marked |
 | Console masking | Best effort: values handed to a running process are replaced by `••••••` in its Run / Debug console from its first line of output (values of at least 4 characters). Each line of a multi-line value (a PEM key) and the JSON-escaped and URL-encoded forms of a value are masked too. Not caught: a value split across output chunks, other encodings (base64, hex, …) and console output saved to a file. Don't rely on it to keep a program from printing its secrets |
 | Local overrides | Your own value for a secret, for this project on this computer, kept in the IDE's password storage |
 | `appsettings*.json` | Settings an Infisical secret overrides at run time get a key icon and tooltip; the inspection *Plaintext secret in appsettings* reports values Infisical provides (quick fix: clear the value) |
@@ -779,6 +779,12 @@ The API address is `https://api.cloudflare.com/client/v4`. Planned next: signing
   project's `node_modules/.bin`) or at a configured absolute path, and run in a directory of EnvBridge's own, never the project.
 - ***New Terminal Tab with Secrets***: the values go only to the next terminal tab of the same project, within 30 seconds; if
   the tab can't be opened they are dropped.
+- **Variables that run code**: a scope import (`infisical://*`, the default of new terminal tabs) passes every name a secret
+  manager holds, so whoever can write to the environment would choose them. Names that make programs run code or load
+  libraries (`NODE_OPTIONS`, `BASH_ENV`, `PROMPT_COMMAND`, `PS1`, `PATH`, `LD_*`, `DYLD_*`, `BASH_FUNC_*`, `JAVA_TOOL_OPTIONS`,
+  `PYTHONSTARTUP`, `PYTHONPATH`, `PERL5OPT`, `RUBYOPT`, `DOTNET_STARTUP_HOOKS`, `GIT_SSH_COMMAND`, `GIT_CONFIG*`, `EDITOR`,
+  `npm_config_*` and more) are left out of scope imports with a warning. A reference by name (`NODE_OPTIONS=infisical://…`) is
+  your own choice and passes; *Settings › Tools › EnvBridge › Allow from whole-environment imports* lets listed names through.
 - **Instances**: `https://` is required (plain `http://` only for `localhost`). Requests don't follow redirects, so a token can't
   be redirected to another host. A `domain` in a project file only *selects* among the connections you created; it never makes the
   plugin send credentials to a new server.

@@ -36,6 +36,13 @@ class SecretsAppSettings : SimplePersistentStateComponent<SecretsAppSettings.App
         /** Whether production environments ask for a confirmation (they stay marked either way). */
         var prodGuardEnabled by property(true)
 
+        /**
+         * Names of [cz.xprees.secrets.core.resolve.SteeringVariables] (`NODE_OPTIONS`, `BASH_ENV`, …) that whole-environment imports
+         * may still set, comma-separated. Empty (the default): none; they are left out with a warning. An IDE setting, never a
+         * project file, so a repository can't turn it on.
+         */
+        var allowSteeringVariables by string("")
+
         /** Whether secret values are masked in Run and Debug consoles. */
         var maskConsoleOutput by property(true)
 

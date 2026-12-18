@@ -168,6 +168,11 @@ class SecretsConfigurable(private val project: Project) : BoundConfigurable(Secr
                     textField().align(AlignX.FILL).resizableColumn()
                         .bindText({ app.state.prodGuardPattern.orEmpty() }, { app.state.prodGuardPattern = it.trim() })
                 }.rowComment(SecretsBundle.message("settings.prod.guard.comment"))
+                row(SecretsBundle.message("settings.steering")) {
+                    textField().align(AlignX.FILL).resizableColumn()
+                        .bindText({ app.state.allowSteeringVariables.orEmpty() }, { app.state.allowSteeringVariables = it.trim() })
+                        .applyToComponent { emptyText.text = SecretsBundle.message("settings.steering.empty") }
+                }.rowComment(SecretsBundle.message("settings.steering.comment"))
                 row {
                     checkBox(SecretsBundle.message("settings.mask.console")).bindSelected(app.state::maskConsoleOutput)
                 }

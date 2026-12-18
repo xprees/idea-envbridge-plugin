@@ -302,6 +302,14 @@
 
 ### Fixed
 
+- **Security: importing a whole environment no longer sets variables that make programs run code.** `NODE_OPTIONS`,
+  `BASH_ENV`, `PROMPT_COMMAND`, `LD_PRELOAD` / `DYLD_*`, `JAVA_TOOL_OPTIONS`, `PYTHONSTARTUP`, `GIT_SSH_COMMAND`,
+  `GIT_CONFIG_*`, `npm_config_*` and similar can make the next launch or terminal run code, so whoever could write to a bound
+  environment could run code on your machine; a scope import (`infisical://*`, the default of new terminal tabs) set them
+  anyway. They are now left out with a warning naming them. Reference one by name (`NODE_OPTIONS=infisical://NODE_OPTIONS`)
+  or list it in *Settings › Tools › EnvBridge › Allow from whole-environment imports* to keep it
+- **Applying a production environment in Settings › This Project asks first**, like switching in the tool window, the status
+  bar and the quick-fix; declined, nothing is applied
 - **Security: Sign Out sticks, and other hardening of sign-in, command-line tools and secret hand-offs.**
   - **Sign Out** of a Vault / OpenBao connection (token, AppRole, userpass, LDAP) or an Infisical machine identity no longer
     signs in again on the next background use with the stored secret (AppRole even minted a new token right after revoking the
