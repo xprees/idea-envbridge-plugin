@@ -127,11 +127,27 @@ object BitwardenAuthMethods {
     const val OPTION_SSO_IDENTIFIER = "ssoIdentifier"
     const val OPTION_BW_PATH = "bwPath"
 
+    /** When the native client locks the vault: `never`, `restart` or idle minutes ([BitwardenVaultLock]). Not a secret. */
+    const val OPTION_LOCK = "lock"
+
     private val CLI_LINK = SetupLink(SecretsBundle.message("auth.link.bitwarden.cli")) { _ -> "https://bitwarden.com/help/cli/" }
 
     private val API_KEY_LINK = SetupLink(SecretsBundle.message("auth.link.bitwarden.apikey")) { base ->
         "${BitwardenUrls.of(base).webVault}/#/settings/security/security-keys"
     }
+
+    /**
+     * *Lock the vault*, the same instance in every native method (its value survives switching between them). Changing it keeps
+     * the session: the next use stores the session with or without the user key ([BitwardenNative]).
+     */
+    private val LOCK_OPTION = AuthOption(
+        OPTION_LOCK,
+        SecretsBundle.message("auth.bitwarden.option.lock.label"),
+        required = false,
+        hint = SecretsBundle.message("auth.bitwarden.option.lock.hint"),
+        validate = BitwardenVaultLock::validate,
+        keepsSession = true,
+    )
 
     val ALL: List<AuthMethod> = listOf(
         AuthMethod(
@@ -140,6 +156,7 @@ object BitwardenAuthMethods {
             description = SecretsBundle.message("auth.bitwarden.password.description"),
             options = listOf(
                 AuthOption(OPTION_EMAIL, SecretsBundle.message("auth.bitwarden.option.email.label"), validate = ::validateEmail),
+                LOCK_OPTION,
             ),
         ),
         AuthMethod(
@@ -154,6 +171,7 @@ object BitwardenAuthMethods {
                     hint = SecretsBundle.message("auth.bitwarden.option.email.hint"),
                     validate = ::validateEmail,
                 ),
+                LOCK_OPTION,
             ),
             secretOptions = listOf(
                 AuthOption(
@@ -176,6 +194,7 @@ object BitwardenAuthMethods {
                     required = false,
                     hint = SecretsBundle.message("auth.bitwarden.option.ssoIdentifier.hint"),
                 ),
+                LOCK_OPTION,
             ),
         ),
         AuthMethod(
@@ -279,6 +298,8 @@ class BitwardenClient(private val connection: SecretConnection, backendOverride:
             val age = System.currentTimeMillis() - entry.checkedAt
             return age < REUSE_MS || !fresh && age < BROWSE_MS
         }
+        // An idle vault lock that passed its deadline forgets the vault first: a missed timer tick never serves it
+        backend.checkLock()
         BitwardenVaultMemory.get(connection.id)?.takeIf(::usable)?.let { return it.vault }
         synchronized(locks.computeIfAbsent(connection.id) { Any() }) {
             val entry = BitwardenVaultMemory.get(connection.id)

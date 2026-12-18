@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Lock the Bitwarden vault.** A new *Lock the vault* option for the built-in Bitwarden sign-in methods (email and master
+  password, API key, SSO): `never` (the default, as before), `restart`, or a number of idle minutes. With `restart` or minutes the
+  decrypted vault key is never written to the IDE's password storage, only kept in memory, and wiped when the IDE closes or after
+  that many minutes without use (the decrypted vault in memory goes with it). A locked vault's reads fail with *… is locked; sign
+  in to unlock it*, and Sign In then asks only for the master password, no two-step login. A session stored with the key earlier
+  is rewritten without it; Sign Out wipes the key from memory too
 - **Scheme completion in `.env` files.** Typing the `#` of a binding comment (`KEY= # `) now offers the reference schemes
   (`infisical://`, `doppler://`, `vault://`, `op://`, …), the bound provider first and in bold; accepting one goes straight on
   to its keys (written as `# infisical://`). Ctrl+Space also offers them as the value (`KEY=`). Providers without a connection are greyed out; write-only

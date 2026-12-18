@@ -483,7 +483,23 @@ and **Bitwarden (EU)** `https://vault.bitwarden.eu`; for a self-hosted Bitwarden
 it (PBKDF2 or Argon2id, as the account is set up) and the password is wiped from memory. After the vault is unlocked, the
 decrypted vault key (64 bytes) is kept in the IDE's password storage together with the access and refresh tokens, as this
 connection's session: like Bitwarden's own "stay unlocked" option, restarting the IDE doesn't ask again. **Sign Out** removes it
-all. When the session expires and can't be renewed, sign in again. With the **Bitwarden CLI**, the master password is handed
+all. When the session expires and can't be renewed, sign in again.
+
+**Lock the vault** (built-in methods only) keeps the vault key out of the password storage, for when someone who can read your
+keychain (or the IDE's KeePass file) shouldn't get the whole vault:
+
+| Value | The vault key |
+|---|---|
+| `never` (default; also empty) | Stored with the session, as described above |
+| `restart` | Kept in memory only: the vault locks when the IDE closes |
+| minutes, e.g. `15` (1–1440) | Kept in memory only, and wiped once the vault wasn't used for that long (every read, launch or write counts as use); the decrypted vault in memory is forgotten with it |
+
+The tokens, account ID and email are still stored, so a locked vault needs only the master password: reads fail with *The
+Bitwarden vault (…) is locked; sign in to unlock it*, and **Sign In** then asks for the master password alone (no two-step
+login code, no new sign-in), derives the master key with the account's KDF and decrypts the account's vault key from the
+server again. If the stored tokens no longer work, it signs in fully. Changing the option keeps the session and applies at its
+next use: a session stored with the key is rewritten without it (and with `never` again, with it). Sign Out also wipes the key
+from memory. With the **Bitwarden CLI**, the master password is handed
 to `bw login` / `bw unlock` only in an environment variable of that one process (`--passwordenv`), and the session key `bw`
 returns (`BW_SESSION`) is what is kept in the password storage; Sign Out also logs `bw` out and deletes its data directory.
 
@@ -799,7 +815,8 @@ The API address is `https://api.cloudflare.com/client/v4`. Planned next: signing
   its error text is shown shortened.
 - **Bitwarden**: the master password is never stored; it is asked for in a password dialog, used to derive the keys and wiped.
   The decrypted vault key and the tokens are kept in the IDE's password storage only (Sign Out removes them), never in settings,
-  logs, URLs or messages; the decrypted vault is kept in memory only. Every encrypted value's HMAC is checked, in constant time,
+  logs, URLs or messages; with *Lock the vault* set to `restart` or minutes, the vault key is kept in memory only and wiped when
+  the vault locks; the decrypted vault is kept in memory only. Every encrypted value's HMAC is checked, in constant time,
   before it is decrypted; values encrypted without one (AES-CBC type 0) or in an unknown way are refused. The SSO callback is bound
   to the loopback interface, single use, with PKCE (S256) and a `state` check. With the Bitwarden CLI, neither the master
   password, the API key nor `BW_SESSION` is ever on `bw`'s command line: they reach it only in its environment (the password
