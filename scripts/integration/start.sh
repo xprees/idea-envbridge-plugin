@@ -39,8 +39,19 @@ docker run -d --name envbridge-it-infisical --network envbridge-it -p 127.0.0.1:
 docker run -d --name envbridge-it-localstack -p 127.0.0.1:4566:4566 \
   -e SERVICES=secretsmanager -e EAGER_SERVICE_LOADING=1 "$LOCALSTACK_IMAGE" >/dev/null
 
+# Vaultwarden keeps its accounts in the same PostgreSQL, where the tests can turn one into an old account with weaker password
+# hashing (Vaultwarden registers none below 600,000 PBKDF2 rounds). Asked over TCP: the image's first-run setup has no TCP listener
+for _ in $(seq 60); do
+  if docker exec envbridge-it-postgres pg_isready -q -h 127.0.0.1 -U infisical; then break; fi
+  sleep 1
+done
+for db in vaultwarden vaultwarden_tls; do
+  docker exec envbridge-it-postgres psql -q -h 127.0.0.1 -U infisical -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
+done
+
 # Bitwarden-compatible API; plain HTTP is accepted for loopback addresses. The tests register and sign in many times: the rate limits are lifted
-docker run -d --name envbridge-it-vaultwarden -p 127.0.0.1:8180:80 \
+docker run -d --name envbridge-it-vaultwarden --network envbridge-it -p 127.0.0.1:8180:80 \
+  -e DATABASE_URL=postgresql://infisical:infisical@envbridge-it-postgres:5432/vaultwarden \
   -e SIGNUPS_ALLOWED=true -e SIGNUPS_VERIFY=false -e I_REALLY_WANT_VOLATILE_STORAGE=true -e DOMAIN=http://127.0.0.1:8180 \
   -e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 -e UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 -e UNAUTHENTICATED_RATELIMIT_SECONDS=1 \
   "$VAULTWARDEN_IMAGE" >/dev/null
@@ -51,7 +62,8 @@ mkdir -p "$VAULTWARDEN_TLS_DIR"
 openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" \
   -keyout "$VAULTWARDEN_TLS_DIR/key.pem" -out "$VAULTWARDEN_TLS_DIR/cert.pem" 2>/dev/null
 chmod 644 "$VAULTWARDEN_TLS_DIR/key.pem" "$VAULTWARDEN_TLS_DIR/cert.pem"
-docker run -d --name envbridge-it-vaultwarden-tls -p 127.0.0.1:8543:80 -v "$VAULTWARDEN_TLS_DIR:/ssl:ro" \
+docker run -d --name envbridge-it-vaultwarden-tls --network envbridge-it -p 127.0.0.1:8543:80 -v "$VAULTWARDEN_TLS_DIR:/ssl:ro" \
+  -e DATABASE_URL=postgresql://infisical:infisical@envbridge-it-postgres:5432/vaultwarden_tls \
   -e ROCKET_TLS='{certs="/ssl/cert.pem",key="/ssl/key.pem"}' \
   -e SIGNUPS_ALLOWED=true -e SIGNUPS_VERIFY=false -e I_REALLY_WANT_VOLATILE_STORAGE=true -e DOMAIN=https://127.0.0.1:8543 \
   -e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 -e UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 -e UNAUTHENTICATED_RATELIMIT_SECONDS=1 \

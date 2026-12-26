@@ -76,7 +76,7 @@ class BitwardenIntegrationTest : BasePlatformTestCase() {
     // ---- Accounts and vault content, made through Vaultwarden's API ----
 
     /** An account registered by the test, with the keys it generated (as Bitwarden's clients do at sign-up). */
-    class Account(val email: String, val password: String, val userKey: SymmetricKey, val rsa: KeyPair) {
+    class Account(val email: String, val password: String, val userKey: SymmetricKey, val rsa: KeyPair, val iterations: Int = KDF_ITERATIONS) {
         lateinit var userId: String
         lateinit var token: String
     }
@@ -114,13 +114,14 @@ class BitwardenIntegrationTest : BasePlatformTestCase() {
 
     private val api by lazy { Api(baseUrl) }
 
-    private fun register(): Account {
+    /** Registers an account; one with fewer [iterations] than the server accepts is lowered to them afterwards, as an old account. */
+    private fun register(iterations: Int = KDF_ITERATIONS): Account {
         val account = Account("it-${UUID.randomUUID().toString().take(8)}@example.com", "it-master-${UUID.randomUUID()}", SymmetricKey.generate(),
-            KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair())
+            KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair(), iterations)
         val tokenResponse = api.call("POST", "/identity/accounts/register/send-verification-email", """{"email":"${account.email}","name":"EnvBridge IT"}""")
         check(tokenResponse.statusCode() == 200) { "registration refused: ${tokenResponse.body()}" }
         val verification = JsonParser.parseString(tokenResponse.body()).asString
-        val kdf = BitwardenCrypto.Kdf(BitwardenCrypto.KdfType.PBKDF2, KDF_ITERATIONS)
+        val kdf = BitwardenCrypto.Kdf(BitwardenCrypto.KdfType.PBKDF2, iterations)
         val masterKey = BitwardenCrypto.masterKey(account.password.toCharArray(), account.email, kdf)
         api.json(
             "POST", "/identity/accounts/register/finish",
@@ -128,7 +129,7 @@ class BitwardenIntegrationTest : BasePlatformTestCase() {
                 addProperty("email", account.email)
                 addProperty("emailVerificationToken", verification)
                 addProperty("kdf", 0)
-                addProperty("kdfIterations", KDF_ITERATIONS)
+                addProperty("kdfIterations", maxOf(iterations, VaultwardenDatabase.MINIMUM_ITERATIONS))
                 addProperty("masterPasswordHash", BitwardenCrypto.masterPasswordHash(masterKey, account.password.toCharArray()))
                 addProperty("key", BitwardenCrypto.encrypt(account.userKey.bytes(), BitwardenCrypto.stretch(masterKey)))
                 add("keys", JsonObject().apply {
@@ -137,11 +138,12 @@ class BitwardenIntegrationTest : BasePlatformTestCase() {
                 })
             },
         )
+        if (iterations < VaultwardenDatabase.MINIMUM_ITERATIONS) VaultwardenDatabase.setKdfIterations(VaultwardenDatabase.HTTP, account.email, iterations)
         return account
     }
 
     private fun hash(account: Account): String {
-        val masterKey = BitwardenCrypto.masterKey(account.password.toCharArray(), account.email, BitwardenCrypto.Kdf(BitwardenCrypto.KdfType.PBKDF2, KDF_ITERATIONS))
+        val masterKey = BitwardenCrypto.masterKey(account.password.toCharArray(), account.email, BitwardenCrypto.Kdf(BitwardenCrypto.KdfType.PBKDF2, account.iterations))
         return BitwardenCrypto.masterPasswordHash(masterKey, account.password.toCharArray())
     }
 
@@ -190,8 +192,8 @@ class BitwardenIntegrationTest : BasePlatformTestCase() {
         }
 
     /** Registers an account, signs in through the plugin, and fills the vault through the API. */
-    private fun populated(): Pair<Fixture, SecretConnection> {
-        val account = register()
+    private fun populated(iterations: Int = KDF_ITERATIONS): Pair<Fixture, SecretConnection> {
+        val account = register(iterations)
         val connection = connection(account)
         SecretsService.getInstance().client(connection).signIn(Interaction(account))
         val session = TokenSet.fromJson(CredentialVault.get(connection.id, CredentialVault.SLOT_SESSION)!!)!!
@@ -424,11 +426,11 @@ class BitwardenIntegrationTest : BasePlatformTestCase() {
     }
 
     fun `test the offered KDF upgrade raises 100,000 rounds to 600,000 and keeps the vault readable`() {
-        val (fixture, connection) = populated()
+        val (fixture, connection) = populated(WEAK_KDF_ITERATIONS)
         // The native sign-in left the account as it was and pointed it out
-        assertThat(notices).containsExactly(KDF_ITERATIONS)
+        assertThat(notices).containsExactly(WEAK_KDF_ITERATIONS)
         fun iterations() = api.json("POST", "/identity/accounts/prelogin", JsonObject().apply { addProperty("email", fixture.account.email) }).get("kdfIterations").asInt
-        assertThat(iterations()).isEqualTo(KDF_ITERATIONS)
+        assertThat(iterations()).isEqualTo(WEAK_KDF_ITERATIONS)
 
         val client = SecretsService.getInstance().client(connection) as BitwardenClient
         val interaction = Interaction(fixture.account)
@@ -460,8 +462,10 @@ class BitwardenIntegrationTest : BasePlatformTestCase() {
     }
 
     companion object {
-        /** Vaultwarden's minimum for PBKDF2. */
-        private const val KDF_ITERATIONS = 100_000
+        /** Bitwarden's default, and Vaultwarden's minimum for a new account. */
+        private const val KDF_ITERATIONS = 600_000
+        /** What older accounts may still have. */
+        private const val WEAK_KDF_ITERATIONS = 100_000
         private const val TOTP_SEED = "JBSWY3DPEHPK3PXP"
     }
 }
