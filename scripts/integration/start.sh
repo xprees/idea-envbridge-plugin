@@ -7,14 +7,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-VAULT_IMAGE=${VAULT_IMAGE:-hashicorp/vault:2.2.2}
-OPENBAO_IMAGE=${OPENBAO_IMAGE:-openbao/openbao:2.7.3}
+VAULT_IMAGE=${VAULT_IMAGE:-hashicorp/vault:2.2.3}
+OPENBAO_IMAGE=${OPENBAO_IMAGE:-openbao/openbao:2.7.4}
 # Pinned so a new Infisical release can't break CI unnoticed; bump it on purpose (and run the integration tests)
-INFISICAL_IMAGE=${INFISICAL_IMAGE:-infisical/infisical:v0.167.26}
+INFISICAL_IMAGE=${INFISICAL_IMAGE:-infisical/infisical:v0.167.31}
 # The last community release of the 4.x line; later LocalStack images need an account's auth token
 LOCALSTACK_IMAGE=${LOCALSTACK_IMAGE:-localstack/localstack:4.14.0}
 # A Bitwarden-compatible server; the tests register their own user (sign-ups are open on this throwaway instance)
-VAULTWARDEN_IMAGE=${VAULTWARDEN_IMAGE:-vaultwarden/server:1.37.5}
+VAULTWARDEN_IMAGE=${VAULTWARDEN_IMAGE:-vaultwarden/server:1.38.0}
 
 scripts/integration/stop.sh >/dev/null 2>&1 || true
 
