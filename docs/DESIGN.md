@@ -1797,10 +1797,11 @@ those above; only where the decrypted vault comes from differs. Verified with `@
   `node_modules/.bin`: `CliLookup`) and in npm's, Homebrew's, snap's, Chocolatey's, Scoop's and winget's locations; missing →
   CONFIGURATION with an install hint. `bw` runs in its own data directory, never the IDE's (possibly project) directory.
 - **Observed**: `bw` 2026.11.1 refuses plain `http://` servers, even on loopback ("Insecure URL not allowed"), and raises an
-  account's PBKDF2 iterations below 600,000 when it signs in (`POST /api/accounts/kdf`), which invalidates the session it just
-  made (`--raw` then prints `undefined`; a second login works). The integration tests therefore run `bw` against a second
+  account's PBKDF2 iterations below 600,000 when it signs in (`POST /api/accounts/kdf`), which on some servers invalidates the
+  session it just made (`--raw` then prints `undefined`; a second login works). Vaultwarden keeps the session since 1.38. The integration tests therefore run `bw` against a second
   Vaultwarden over HTTPS with a throwaway certificate (`NODE_EXTRA_CA_CERTS`, and the IDE's `CertificateManager` for prelogin)
-  and register accounts at 600,000 iterations, except the consent test's (100,000).
+  and register accounts at 600,000 iterations, except the consent test's (100,000: registered at 600,000, Vaultwarden's minimum
+  since 1.38, then lowered in its database, `VaultwardenDatabase`).
 - **Tests**: `FakeBw` (a POSIX shell script logging argv and which variables each call got) for `BitwardenCliPlatformTest`:
   nothing secret on any command line, the password only in the one process's environment under a random name, the data
   directory per connection, no other `BW_*` variable, 2FA (authenticator and email), API key, SSO, three password tries, the

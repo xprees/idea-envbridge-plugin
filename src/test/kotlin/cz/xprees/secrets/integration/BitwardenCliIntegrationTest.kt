@@ -142,7 +142,7 @@ class BitwardenCliIntegrationTest : BasePlatformTestCase() {
                 addProperty("email", account.email)
                 addProperty("emailVerificationToken", verification)
                 addProperty("kdf", 0)
-                addProperty("kdfIterations", kdf.iterations)
+                addProperty("kdfIterations", maxOf(kdf.iterations, VaultwardenDatabase.MINIMUM_ITERATIONS))
                 addProperty("masterPasswordHash", hash(account))
                 addProperty("key", BitwardenCrypto.encrypt(account.userKey.bytes(), BitwardenCrypto.stretch(masterKey)))
                 add("keys", JsonObject().apply {
@@ -151,6 +151,8 @@ class BitwardenCliIntegrationTest : BasePlatformTestCase() {
                 })
             }.toString(),
         )
+        // No server registers weaker settings any more: such an account is an old one
+        if (kdf.iterations < VaultwardenDatabase.MINIMUM_ITERATIONS) VaultwardenDatabase.setKdfIterations(VaultwardenDatabase.HTTPS, account.email, kdf.iterations)
         fun enc(v: String) = URLEncoder.encode(v, StandardCharsets.UTF_8)
         val form = "grant_type=password&username=${enc(account.email)}&password=${enc(hash(account))}&scope=${enc("api offline_access")}&client_id=cli" +
             "&deviceType=25&deviceIdentifier=${UUID.randomUUID()}&deviceName=it"
@@ -289,8 +291,9 @@ class BitwardenCliIntegrationTest : BasePlatformTestCase() {
         val agreeing = Interaction(account.password, agree = true)
         assertThat(SecretsService.getInstance().client(connection).signIn(agreeing)).isEqualTo(account.email)
         assertThat(agreeing.confirms).hasSize(1)
-        assertThat(agreeing.prompts).hasSize(2)
-        assertThat(agreeing.prompts.last()).startsWith("Bitwarden raised the account's password hashing")
+        // Vaultwarden keeps the session since 1.38, so the password is asked for once. A server that ends it (BitwardenCliPlatformTest
+        // covers that) has the user asked a second time
+        assertThat(agreeing.prompts).hasSize(1)
         assertThat(iterations(account)).isEqualTo(600_000)
         assertThat(values(connection, "/")).isEmpty()
     }

@@ -223,7 +223,7 @@ tasks {
     named("publishPlugin") { dependsOn(checkPublishable) }
 
     wrapper {
-        gradleVersion = "9.9.0"
+        gradleVersion = "9.9.4"
     }
 
     // License and notices ship inside the plugin
